@@ -123,6 +123,7 @@ export function ParticipantsRow({
   onAddPress,
   removableParticipantIds,
   onRemoveParticipant,
+  hideAddButton,
 }: {
   participants: SessionParticipant[];
   // Overrides the "+" button's default behavior (2026-11-15, explicit
@@ -139,6 +140,13 @@ export function ParticipantsRow({
   // and no badge renders.
   removableParticipantIds?: Set<string>;
   onRemoveParticipant?: (participantId: string) => void;
+  // Real bug found live (2026-11-25): a friend viewing their OWN
+  // bill-summary.tsx (once let in to pay their even-split share) must not
+  // get a "+"/membership-management affordance at all — only the account
+  // OWNER manages who's on it. onAddPress alone can't express "no button",
+  // only "a different action" (it still falls back to the default
+  // invite-a-new-diner flow when omitted) — this hides the whole control.
+  hideAddButton?: boolean;
 }) {
   const { isRTL } = useI18n();
   const rowDirection = visualRowDirection(isRTL);
@@ -198,26 +206,28 @@ export function ParticipantsRow({
             onRemove={removableParticipantIds?.has(p.participantId) ? () => onRemoveParticipant?.(p.participantId) : undefined}
           />
         ))}
-        <Pressable
-          onPress={
-            onAddPress ??
-            (() =>
-              router.push({
-                pathname: '/add-participants',
-                params: { restaurantId, restaurantName, tableId, tableNumber, tableType: tableType ?? '', sessionId, sessionAccountNumber, qrToken },
-              }))
-          }
-          className="items-center justify-center rounded-full"
-          style={{ height: 44, width: 44, backgroundColor: colors.success }}
-        >
-          {/* A distinct "add a person" glyph (2026-11-15, explicit request,
-              reference: a WhatsApp group's own "צירוף חברים" icon) only when
-              onAddPress is overridden — that's bill-summary.tsx's "add to my
-              personal account" flow specifically, a different action from
-              the plain "+" AccountScreen.tsx still uses for its own
-              invite-a-new-diner flow below. */}
-          <Ionicons name={onAddPress ? 'person-add' : 'add'} size={onAddPress ? 22 : 26} color="#FFFFFF" />
-        </Pressable>
+        {!hideAddButton && (
+          <Pressable
+            onPress={
+              onAddPress ??
+              (() =>
+                router.push({
+                  pathname: '/add-participants',
+                  params: { restaurantId, restaurantName, tableId, tableNumber, tableType: tableType ?? '', sessionId, sessionAccountNumber, qrToken },
+                }))
+            }
+            className="items-center justify-center rounded-full"
+            style={{ height: 44, width: 44, backgroundColor: colors.success }}
+          >
+            {/* A distinct "add a person" glyph (2026-11-15, explicit request,
+                reference: a WhatsApp group's own "צירוף חברים" icon) only when
+                onAddPress is overridden — that's bill-summary.tsx's "add to my
+                personal account" flow specifically, a different action from
+                the plain "+" AccountScreen.tsx still uses for its own
+                invite-a-new-diner flow below. */}
+            <Ionicons name={onAddPress ? 'person-add' : 'add'} size={onAddPress ? 22 : 26} color="#FFFFFF" />
+          </Pressable>
+        )}
       </ScrollView>
       {/* Carousel hint (2026-11-15, explicit request) — a small chevron at
           the edge where the list actually overflows (physicalReadingStart:
@@ -238,10 +248,69 @@ export function ParticipantsRow({
   );
 }
 
+interface MergedAccountItem {
+  id: string;
+  participantId: string;
+  dishName: string;
+  quantity: number;
+  unitPrice: number;
+  // Carried over from whichever item first opened this merge bucket
+  // (2026-11-29) — every item sharing a bucket's key already shares the
+  // same unitPrice, and unitPrice is what the discount actually produced,
+  // so they necessarily share the same discountPercent too; nothing to
+  // reconcile across items within one bucket.
+  discountPercent: number | null;
+}
+
+// Real request (2026-11-29): a dish ordered more than once (even across
+// separate placed orders, even by different diners on the general tab) used
+// to show one row per raw order_item — "2 כל אחת בכמות 1" instead of "1 בכמות
+// 2". Mirrors the Web Admin's own mergeAccountItemsByDish exactly
+// (apps/web/src/screens/AccountsScreen.tsx) — same merge key shape (kind +
+// dish name + size option + unit price), same "price is part of the
+// identity" rule (a genuine price difference — e.g. one-time discount —
+// stays its own row, not silently folded into another), and participant is
+// deliberately NOT part of the key so the general tab correctly combines the
+// same dish across diners too, not just within one diner's own repeats. Kept
+// local to this table (not exported) since nothing else in the mobile app
+// needs it; the web side's own version stays the source of truth for the
+// shape of this rule.
+function mergeAccountItems(items: AccountItem[]): MergedAccountItem[] {
+  const merged = new Map<string, MergedAccountItem>();
+  for (const item of items) {
+    const key = `${item.kind}:${item.dishName}__${item.sizeOptionName ?? ''}__${item.unitPrice}`;
+    const existing = merged.get(key);
+    if (existing) {
+      existing.quantity += item.quantity;
+    } else {
+      merged.set(key, {
+        id: item.id,
+        participantId: item.participantId,
+        dishName: item.dishName,
+        quantity: item.quantity,
+        unitPrice: item.unitPrice,
+        discountPercent: item.discountPercent,
+      });
+    }
+  }
+  return [...merged.values()];
+}
+
+// Real request (2026-11-29): a discount badge was tried here (pricetag icon
+// + "הנחה X%" inside a colored chip) across three rounds of visual tweaks,
+// then removed outright per explicit final correction — it kept crowding
+// the dish name's own text in this table's narrower columns regardless of
+// shape/wording. AccountItem.discountPercent (useAccountItems.ts) and
+// order_items.discount_percent_at_order (20261129120000) are left in place,
+// unused by any UI right now — real, harmless data a future, better-fitted
+// display could still read from, not something worth unwinding along with
+// the badge component itself.
+
 function AccountItemsTable({ scope, items, participants }: { scope: AccountSubTab; items: AccountItem[]; participants: SessionParticipant[] }) {
   const { t, isRTL } = useI18n();
   const rowDirection = visualRowDirection(isRTL);
   const participantById = useMemo(() => new Map(participants.map((p) => [p.participantId, p])), [participants]);
+  const mergedItems = useMemo(() => mergeAccountItems(items), [items]);
 
   // Its own card now (2026-10-10, user request) — rounded/bordered/white,
   // matching the info-strip card above it, instead of sitting bare on the
@@ -272,9 +341,14 @@ function AccountItemsTable({ scope, items, participants }: { scope: AccountSubTa
               // noticeable. marginLeft (physical, matching this column's
               // own physical-left side — the one touching "תיאור") adds
               // that same breathing room on the inner side instead.
+              // Narrowed 80→64 (2026-11-29, explicit user request) — frees up
+              // room for the description column's own content (the discount
+              // badge beside a dish name was getting cramped) — still wide
+              // enough for this header label and the bigger avatar+name cell
+              // below it.
               <Text
                 className="text-[11px] font-bold"
-                style={{ width: 80, flexShrink: 0, marginLeft: 10, textAlign: 'center', color: colors.ink }}
+                style={{ width: 64, flexShrink: 0, marginLeft: 10, textAlign: 'center', color: colors.ink }}
               >
                 {t('accountColumnMember')}
               </Text>
@@ -320,24 +394,54 @@ function AccountItemsTable({ scope, items, participants }: { scope: AccountSubTa
             // each row (px-4) to this outer wrapper, since the avatar is no
             // longer part of each row's own flex layout.
             <View style={{ flexDirection: rowDirection, paddingHorizontal: 16 }}>
-              <View style={{ width: 80, flexShrink: 0, marginLeft: 10, alignItems: 'center', justifyContent: 'center' }}>
+              {/* Narrowed 80→64, avatar enlarged 32→44, and the diner's own
+                  (first) name added below it (2026-11-29, explicit user
+                  request) — this column is scoped to just this one diner
+                  anyway (every row in the personal tab is their own item),
+                  so a bigger avatar + their name reads better here than the
+                  small plain circle this used to be alone. */}
+              <View style={{ width: 64, minHeight: 70, flexShrink: 0, marginLeft: 10, alignItems: 'center', justifyContent: 'center' }}>
                 {(() => {
-                  const member = participantById.get(items[0].participantId);
-                  return member?.photoUrl ? (
-                    <Image source={{ uri: member.photoUrl }} style={{ height: 32, width: 32, borderRadius: 16 }} />
-                  ) : (
-                    <View className="items-center justify-center" style={{ height: 32, width: 32, borderRadius: 16, backgroundColor: colors.royalBlue }}>
-                      <Text className="text-xs font-bold text-white">{(member?.displayName ?? '?').charAt(0)}</Text>
-                    </View>
+                  const member = participantById.get(mergedItems[0].participantId);
+                  const firstName = member?.displayName.trim().split(/\s+/)[0] || '?';
+                  return (
+                    <>
+                      {member?.photoUrl ? (
+                        <Image source={{ uri: member.photoUrl }} style={{ height: 44, width: 44, borderRadius: 22 }} />
+                      ) : (
+                        <View className="items-center justify-center" style={{ height: 44, width: 44, borderRadius: 22, backgroundColor: colors.royalBlue }}>
+                          <Text className="text-base font-bold text-white">{(member?.displayName ?? '?').charAt(0)}</Text>
+                        </View>
+                      )}
+                      <Text className="mt-1 text-[10px] text-[#6E6A61]" numberOfLines={1}>
+                        {firstName}
+                      </Text>
+                    </>
                   );
                 })()}
               </View>
               <View style={{ flex: 1 }}>
-                {items.map((item, index) => (
+                {/* Real request (2026-11-29, second report): the earlier fix
+                    (conditional paddingVertical, keyed off mergedItems.length
+                    === 1) relied on this row's own natural content height
+                    ending up close enough to the avatar column's to look
+                    centered — too fragile to predict reliably (still looked
+                    unchanged live). A plain minHeight matching the avatar
+                    column's own (70, set alongside it above) is exact and
+                    doesn't depend on that — with only one row short of 70 on
+                    its own, this floor stretches it to match; with 2+ rows
+                    already past 70 combined (today's already-correct look),
+                    it's a no-op. */}
+                {mergedItems.map((item, index) => (
                   <View
                     key={item.id}
                     className="items-center py-2.5"
-                    style={{ flexDirection: rowDirection, borderColor: colors.border, borderBottomWidth: index < items.length - 1 ? 1 : 0 }}
+                    style={{
+                      flexDirection: rowDirection,
+                      borderColor: colors.border,
+                      borderBottomWidth: index < mergedItems.length - 1 ? 1 : 0,
+                      minHeight: mergedItems.length === 1 ? 70 : undefined,
+                    }}
                   >
                     <Text className="flex-[2] text-sm text-[#1B2430]" style={{ textAlign: physicalReadingStart(isRTL) }}>
                       {item.dishName}
@@ -354,11 +458,11 @@ function AccountItemsTable({ scope, items, participants }: { scope: AccountSubTa
               </View>
             </View>
           ) : (
-            items.map((item, index) => (
+            mergedItems.map((item, index) => (
               <View
                 key={item.id}
                 className="items-center px-4 py-2.5"
-                style={{ flexDirection: rowDirection, borderColor: colors.border, borderBottomWidth: index < items.length - 1 ? 1 : 0 }}
+                style={{ flexDirection: rowDirection, borderColor: colors.border, borderBottomWidth: index < mergedItems.length - 1 ? 1 : 0 }}
               >
                 {/* Real bug (2026-10-28): same textAlign:'auto' issue as
                     this table's own header above. */}
@@ -407,7 +511,15 @@ export function StripCell({ label, value, icon }: { label: string; value: string
 // AccountTabBody that only ever showed the number strip + "coming soon".
 // The strip itself, and its info modal, are untouched from that placeholder
 // per explicit instruction — only wrapped with the new content around it.
-export function AccountScreen() {
+//
+// onRequestBillSummary (2026-11-29) — owned by OrderingScreen.tsx, not this
+// screen itself. BillSummaryModal (app/bill-summary.tsx) already imports
+// ParticipantsRow/StripCell FROM this file; importing it back here too
+// would make the two files circularly depend on each other. OrderingScreen
+// already imports both AccountScreen and BillSummaryModal with no such
+// cycle, so it owns the open/close boolean and this screen just asks for it
+// through a plain callback, same as any other "tell my parent" prop.
+export function AccountScreen({ onRequestBillSummary }: { onRequestBillSummary: () => void }) {
   const { t, isRTL } = useI18n();
   const rowDirection = visualRowDirection(isRTL);
   const insets = useSafeAreaInsets();
@@ -469,9 +581,21 @@ export function AccountScreen() {
   // here stops meaning "go pay" — tapping it now explains who's paying and
   // offers a way back to paying independently, instead of pushing
   // bill-summary for a bill that isn't this diner's own to settle anymore.
+  //
+  // Real bug found live (2026-11-25): that used to apply unconditionally —
+  // the button stayed blocked even when the owner had picked an even split,
+  // where the friend paying their own share (or either side completing the
+  // one combined transaction) is exactly the point, not something to block.
+  // billedToPayer.accountSplitMode is the owner's own live choice (synced
+  // from bill-summary.tsx via set_account_split_mode) — only 'full' means
+  // "someone else is covering this for me," so only that blocks the button;
+  // 'even' (the default) sends this diner into bill-summary.tsx same as
+  // anyone else, where it resolves and pays their own share of the SAME
+  // combined group (see that screen's own groupAnchorId comment).
   const me = participants.find((p) => p.participantId === participantId);
   const billedToParticipantId = me?.billedToParticipantId ?? null;
   const billedToPayer = billedToParticipantId ? (participants.find((p) => p.participantId === billedToParticipantId) ?? null) : null;
+  const billedToSomeoneInFullMode = billedToParticipantId !== null && billedToPayer?.accountSplitMode === 'full';
   const [billedToInfoOpen, setBilledToInfoOpen] = useState(false);
   const [cancellingBillingLink, setCancellingBillingLink] = useState(false);
   const [cancelBillingLinkErrorMessage, setCancelBillingLinkErrorMessage] = useState<string | null>(null);
@@ -646,29 +770,46 @@ export function AccountScreen() {
           // explicit user request): pushes the real bill-summary screen —
           // see that screen's own top comment — instead of a plain "coming
           // soon" modal, which used to render here unconditionally.
-          // Real consent flow (2026-11-17) — once billedToParticipantId is
-          // set, this diner approved someone else paying for them; tapping
-          // the (visually dimmed) button now explains that instead of
-          // pushing them into a bill-summary flow that isn't theirs to pay
-          // anymore.
+          // Real consent flow (2026-11-17) — once billedToSomeoneInFullMode
+          // is true, this diner approved someone else paying everything for
+          // them; tapping the button now explains that instead of pushing
+          // them into a bill-summary flow that isn't theirs to pay anymore.
           onPress={() => {
-            if (billedToParticipantId) {
+            if (billedToSomeoneInFullMode) {
               setBilledToInfoOpen(true);
               return;
             }
-            hasNothingToPay ? setEndVisitConfirmOpen(true) : router.push('/bill-summary');
+            hasNothingToPay ? setEndVisitConfirmOpen(true) : onRequestBillSummary();
           }}
           className="items-center justify-center rounded-xl"
-          style={{ backgroundColor: colors.royalBlue, minHeight: 48, opacity: billedToParticipantId ? 0.5 : 1 }}
+          style={
+            billedToSomeoneInFullMode
+              ? // Real bug found live (2026-11-25): a flat opacity-0.5 on the
+                // SAME blue button read as plainly disabled, not "tap for an
+                // explanation" — switched to this app's own established
+                // informational style instead (light fill, royalBlue border +
+                // text + a real information icon, same language as this
+                // screen's own "!" info buttons elsewhere), at full opacity.
+                { backgroundColor: colors.surface, borderWidth: 1, borderColor: colors.royalBlue, minHeight: 48, flexDirection: rowDirection, gap: 8 }
+              : { backgroundColor: colors.royalBlue, minHeight: 48 }
+          }
         >
-          <Text className="text-lg font-semibold text-white">
-            {t(billedToParticipantId ? 'billedToSomeoneElseButton' : hasNothingToPay ? 'endVisitButton' : 'requestBillButton')}
+          {billedToSomeoneInFullMode && <Ionicons name="information-circle" size={20} color={colors.royalBlue} />}
+          <Text className="text-lg font-semibold" style={{ color: billedToSomeoneInFullMode ? colors.royalBlue : '#FFFFFF' }}>
+            {t(billedToSomeoneInFullMode ? 'billedToSomeoneElseButton' : hasNothingToPay ? 'endVisitButton' : 'requestBillButton')}
           </Text>
           {/* top:0/bottom:0 (2026-11-10, user report) stretched this to the
               button's full 48px height instead of a compact chip — a fixed
               height + top:'50%'/marginTop:-half is the deterministic RN way
               to center an absolutely-positioned element without stretching
-              it to fill its positioned ancestor. */}
+              it to fill its positioned ancestor.
+              Real bug found live (2026-11-25): this badge used to render
+              unconditionally and "crushed" into the long billedToSomeoneElse
+              text on the physical left — there's nothing for THIS diner to
+              pay while someone else covers it in full, so the badge (and its
+              overlap risk) is simply skipped in that state instead of
+              fighting the text for room. */}
+          {!billedToSomeoneInFullMode && (
           <View
             className="items-center justify-center rounded-full bg-white px-3"
             style={{ position: 'absolute', left: 12, top: '50%', height: 24, marginTop: -12 }}
@@ -688,6 +829,7 @@ export function AccountScreen() {
               </Text>
             </View>
           </View>
+          )}
         </Pressable>
       </View>
 
@@ -711,7 +853,7 @@ export function AccountScreen() {
         onConfirm={handleEndVisitReasonConfirm}
       />
 
-      <Modal visible={endVisitDoneOpen} transparent animationType="fade" onRequestClose={handleEndVisitDone}>
+      <Modal visible={endVisitDoneOpen} transparent statusBarTranslucent navigationBarTranslucent animationType="fade" onRequestClose={handleEndVisitDone}>
         <View className="flex-1 items-center justify-center bg-black/40 px-6">
           <View className="w-full max-w-sm items-center rounded-2xl bg-white p-5">
             <View className="mb-3 h-12 w-12 items-center justify-center rounded-full" style={{ backgroundColor: colors.successSoft }}>
@@ -740,7 +882,7 @@ export function AccountScreen() {
           paying for this diner's own account and offers a real way back to
           paying independently, since the close-account button above no
           longer does its normal job while this is active. */}
-      <Modal visible={billedToInfoOpen} transparent animationType="fade" onRequestClose={() => setBilledToInfoOpen(false)}>
+      <Modal visible={billedToInfoOpen} transparent statusBarTranslucent navigationBarTranslucent animationType="fade" onRequestClose={() => setBilledToInfoOpen(false)}>
         <View className="flex-1 items-center justify-center bg-black/40 px-6">
           <View className="w-full max-w-sm items-center rounded-2xl bg-white p-5">
             {billedToPayer?.photoUrl ? (
@@ -781,7 +923,7 @@ export function AccountScreen() {
         onDismiss={() => setCancelBillingLinkErrorMessage(null)}
       />
 
-      <Modal visible={infoOpen} transparent animationType="fade" onRequestClose={() => setInfoOpen(false)}>
+      <Modal visible={infoOpen} transparent statusBarTranslucent navigationBarTranslucent animationType="fade" onRequestClose={() => setInfoOpen(false)}>
         <View className="flex-1 items-center justify-center bg-black/40 px-6">
           <View className="w-full max-w-sm rounded-2xl bg-white p-5">
             {/* Real bug (2026-10-28): plain full-width Texts, same

@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ActivityIndicator, BackHandler, Dimensions, Image, Modal, Pressable, ScrollView, Text, TextInput, View } from 'react-native';
 import type { GestureResponderEvent } from 'react-native';
 import { useNavigation } from 'expo-router';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Ionicons, MaterialCommunityIcons } from '@expo/vector-icons';
 import type { Dish, DishModifierGroup, DishModifierOption, DishSizeOption, MenuCategory, ModifierOptionServingVariant } from '@feedbook/types';
 import type { AvailabilityNotice } from '../AvailabilityNoticeBanner';
@@ -882,6 +883,13 @@ function SortSheet({
   t: (key: TranslationKey) => string;
 }) {
   const { isRTL } = useI18n();
+  // Real bug found live (2026-11-26, reported on a Galaxy S9): this Modal
+  // now draws under the system status/navigation bars (statusBarTranslucent
+  // + navigationBarTranslucent above — see this file's own import of
+  // useSafeAreaInsets for why), so a fixed paddingBottom alone no longer
+  // clears the on-screen nav bar on 3-button-nav devices; insets.bottom adds
+  // back exactly the room the Modal's own window now extends into.
+  const insets = useSafeAreaInsets();
   const options: { key: Exclude<DishSortOption, null>; labelKey: TranslationKey }[] = [
     { key: 'popularity', labelKey: 'dishSortPopularity' },
     { key: 'rating', labelKey: 'dishSortRatingHigh' },
@@ -890,10 +898,10 @@ function SortSheet({
     { key: 'feedstars', labelKey: 'dishSortFeedstars' },
   ];
   return (
-    <Modal visible={visible} transparent animationType="slide" onRequestClose={onClose}>
+    <Modal visible={visible} transparent statusBarTranslucent navigationBarTranslucent animationType="slide" onRequestClose={onClose}>
       <View style={{ flex: 1, justifyContent: 'flex-end' }}>
         <Pressable style={{ position: 'absolute', top: 0, left: 0, right: 0, bottom: 0, backgroundColor: 'rgba(0,0,0,0.4)' }} onPress={onClose} />
-        <View style={{ backgroundColor: '#FFFFFF', borderTopLeftRadius: 16, borderTopRightRadius: 16, paddingBottom: 24 }}>
+        <View style={{ backgroundColor: '#FFFFFF', borderTopLeftRadius: 16, borderTopRightRadius: 16, paddingBottom: 24 + insets.bottom }}>
           <Text className="p-4 text-base font-bold" style={{ color: colors.ink }}>
             {t('dishSortSheetTitle')}
           </Text>
@@ -956,6 +964,12 @@ function FilterScreen({
 }) {
   const { isRTL } = useI18n();
   const rowDirection = visualRowDirection(isRTL);
+  // Real bug found live (2026-11-26, reported on a Galaxy S9) — same root
+  // cause as SortSheet's own insets.bottom fix above: this is a full-screen
+  // Modal, now drawing under both system bars, so its own top header row
+  // and bottom action bar need explicit insets padding instead of relying
+  // on the Modal window to naturally start/end clear of them.
+  const insets = useSafeAreaInsets();
   const priced = dishes.map((d) => ({ dish: d, price: effectiveDishPrice(d, sizesByDish.get(d.id) ?? []) }));
 
   function countFor(skipGroup: keyof DishFilterState, predicate: (dish: Dish, price: number) => boolean): number {
@@ -981,9 +995,9 @@ function FilterScreen({
   ];
 
   return (
-    <Modal visible={visible} animationType="slide" onRequestClose={onClose}>
+    <Modal visible={visible} statusBarTranslucent navigationBarTranslucent animationType="slide" onRequestClose={onClose}>
       <View style={{ flex: 1, backgroundColor: '#FFFFFF' }}>
-        <View className="items-center justify-between border-b px-4 py-3" style={{ flexDirection: rowDirection, borderColor: colors.border }}>
+        <View className="items-center justify-between border-b px-4 py-3" style={{ flexDirection: rowDirection, borderColor: colors.border, paddingTop: 12 + insets.top }}>
           <Pressable onPress={onClose} hitSlop={8}>
             <Ionicons name="close" size={22} color={colors.ink} />
           </Pressable>
@@ -1094,7 +1108,7 @@ function FilterScreen({
             </Text>
           </Pressable>
         </ScrollView>
-        <View className="border-t px-4 py-3" style={{ borderColor: colors.border }}>
+        <View className="border-t px-4 py-3" style={{ borderColor: colors.border, paddingBottom: 12 + insets.bottom }}>
           <Pressable onPress={onClose} className="items-center justify-center rounded-lg" style={{ backgroundColor: colors.royalBlue, paddingVertical: 12 }}>
             <Text className="text-sm font-semibold text-white">{t('dishFilterShowResults')}</Text>
           </Pressable>
@@ -2019,7 +2033,7 @@ function DishRow({
         still down (onPressOut above closes it), so there's nothing else to
         dismiss it with. */}
     {image && (
-      <Modal visible={imagePreviewVisible} transparent animationType="fade">
+      <Modal visible={imagePreviewVisible} transparent statusBarTranslucent navigationBarTranslucent animationType="fade">
         <View style={{ flex: 1, backgroundColor: 'rgba(0,0,0,0.85)', alignItems: 'center', justifyContent: 'center' }}>
           <Image source={{ uri: image }} style={{ width: '100%', height: '70%' }} resizeMode="contain" />
         </View>
@@ -2058,6 +2072,14 @@ function DishPhotoGallery({
   onClose: () => void;
 }) {
   const { isRTL } = useI18n();
+  // Real bug found live (2026-11-26, reported on a Galaxy S9): a plain
+  // top:48 assumed the Modal's own window already excluded the status bar
+  // (true before statusBarTranslucent/navigationBarTranslucent were added
+  // above) — now that it draws truly edge-to-edge, the same fixed 48 could
+  // sit under the status bar on a taller one. insets.top + 12 matches the
+  // same convention restaurant-details.tsx's own certificate-zoom close
+  // button already uses.
+  const insets = useSafeAreaInsets();
   const screenWidth = Dimensions.get('window').width;
   const count = photos.length;
   const [index, setIndex] = useState(initialIndex);
@@ -2069,7 +2091,7 @@ function DishPhotoGallery({
   }, [visible, initialIndex]);
 
   return (
-    <Modal visible={visible} transparent animationType="fade" onRequestClose={onClose}>
+    <Modal visible={visible} transparent statusBarTranslucent navigationBarTranslucent animationType="fade" onRequestClose={onClose}>
       <View className="flex-1 justify-center" style={{ backgroundColor: 'rgba(0,0,0,0.85)' }}>
         <Pressable onPress={onClose} style={{ position: 'absolute', top: 0, left: 0, right: 0, bottom: 0 }} />
         <ScrollView
@@ -2090,7 +2112,7 @@ function DishPhotoGallery({
         <Pressable
           onPress={onClose}
           className="absolute items-center justify-center rounded-full bg-white/20"
-          style={{ top: 48, [physicalReadingEnd(isRTL)]: 16, width: 40, height: 40 }}
+          style={{ top: insets.top + 12, [physicalReadingEnd(isRTL)]: 16, width: 40, height: 40 }}
         >
           <Ionicons name="close" size={22} color="#FFFFFF" />
         </Pressable>
@@ -2164,6 +2186,12 @@ export function DishDetailModal({
 }) {
   const { t, isRTL } = useI18n();
   const rowDirection = visualRowDirection(isRTL);
+  // Real bug found live (2026-11-26, reported on a Galaxy S9) — same
+  // statusBarTranslucent/navigationBarTranslucent root cause as this file's
+  // other Modal fixes above: the add-to-order footer bar now needs its own
+  // bottom inset, since the Modal's bottom-sheet window extends further
+  // down than it used to.
+  const insets = useSafeAreaInsets();
   const addItem = useCartStore((s) => s.addItem);
   const removeItem = useCartStore((s) => s.removeItem);
   // No pre-selected size, ever (2026-09-24, per the user's explicit
@@ -2461,7 +2489,7 @@ export function DishDetailModal({
   }
 
   return (
-    <Modal visible transparent animationType="slide" onRequestClose={onClose}>
+    <Modal visible transparent statusBarTranslucent navigationBarTranslucent animationType="slide" onRequestClose={onClose}>
       <View className="flex-1 justify-end bg-black/40">
         {/* Sheet background switched from solid white to the app's neutral
             page background (2026-09-24, per the user's explicit mockup) —
@@ -2968,7 +2996,7 @@ export function DishDetailModal({
               divider convention lives on each content card's own bottom
               edge (description, size, addons, doneness) instead, not on the
               footer bar sitting right above the order button. */}
-          <View className="px-4 py-3">
+          <View className="px-4 py-3" style={{ paddingBottom: 12 + insets.bottom }}>
             <Pressable
               onPress={canAdd ? handleAdd : undefined}
               disabled={!canAdd}
@@ -3118,7 +3146,7 @@ function SpecialRequestModal({
   }, [visible, initialText]);
 
   return (
-    <Modal visible={visible} transparent animationType="fade" onRequestClose={onCancel}>
+    <Modal visible={visible} transparent statusBarTranslucent navigationBarTranslucent animationType="fade" onRequestClose={onCancel}>
       <View className="flex-1 items-center justify-center bg-black/40 px-6">
         <View className="w-full max-w-sm rounded-2xl bg-white p-5">
           <Text className="mb-3 text-lg font-bold text-[#1B2430]">{t('specialRequestModalTitle')}</Text>
@@ -3165,6 +3193,10 @@ function CartModal({
 }) {
   const { t, isRTL } = useI18n();
   const rowDirection = visualRowDirection(isRTL);
+  // Real bug found live (2026-11-26, reported on a Galaxy S9) — same fix as
+  // DishDetailModal's own footer above: the checkout footer bar now needs
+  // its own bottom inset now that this Modal draws edge-to-edge.
+  const insets = useSafeAreaInsets();
   const items = useCartStore((s) => s.items);
   const removeItem = useCartStore((s) => s.removeItem);
   const clear = useCartStore((s) => s.clear);
@@ -3234,7 +3266,7 @@ function CartModal({
   }
 
   return (
-    <Modal visible={visible} transparent animationType="slide" onRequestClose={onClose}>
+    <Modal visible={visible} transparent statusBarTranslucent navigationBarTranslucent animationType="slide" onRequestClose={onClose}>
       <View className="flex-1 justify-end bg-black/40">
         <View className="max-h-[85%] rounded-t-2xl bg-white">
           <View className="items-center justify-between border-b p-4" style={{ flexDirection: rowDirection, borderColor: colors.border }}>
@@ -3386,7 +3418,7 @@ function CartModal({
             </Pressable>
           )}
 
-          <View className="border-t px-4 py-3" style={{ borderColor: colors.border }}>
+          <View className="border-t px-4 py-3" style={{ borderColor: colors.border, paddingBottom: 12 + insets.bottom }}>
             <View className="mb-3 items-center justify-between" style={{ flexDirection: rowDirection }}>
               <Text className="text-sm font-medium text-[#6E6A61]">{t('cartTotalLabel')}</Text>
               <Text className="text-xl font-bold text-[#1B2430]">₪{formatPrice(cartTotal(items))}</Text>

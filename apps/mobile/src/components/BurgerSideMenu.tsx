@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import { Animated, Dimensions, Easing, I18nManager, Modal, Pressable, ScrollView, Text, View } from 'react-native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useRouter } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
 import { HeaderBackButton } from './AppHeader';
@@ -77,6 +78,17 @@ export function BurgerSideMenuPanel({ topOffset }: { topOffset: number }) {
   // whatever I18nManager.isRTL actually is right now, by counteracting it
   // rather than assuming it will mirror correctly.
   const anchorLeft = isRTL === I18nManager.isRTL;
+  // Real bug found live (2026-11-26, reported on a Galaxy S9, two rounds):
+  // this Modal draws under both system bars (statusBarTranslucent +
+  // navigationBarTranslucent below), which was meant to fix the small gap
+  // that used to sit between the header/tab-strip and this panel's own top
+  // edge — but topOffset/bottom:0 below were never adjusted for the fact
+  // that the Modal's own content frame is now a status-bar's-height taller
+  // at the top and a nav-bar's-height taller at the bottom than the frame
+  // they were tuned for, which is what made the panel start covering the
+  // tab strip and bleeding into the nav buttons instead. See the backdrop/
+  // panel's own top/bottom below for the actual correction.
+  const insets = useSafeAreaInsets();
   const router = useRouter();
   const open = useBurgerMenuStore((s) => s.open);
   const setOpen = useBurgerMenuStore((s) => s.setOpen);
@@ -145,7 +157,7 @@ export function BurgerSideMenuPanel({ topOffset }: { topOffset: number }) {
   const initial = (displayName ?? '?').trim().charAt(0).toUpperCase();
 
   return (
-    <Modal visible={modalVisible} transparent animationType="none" onRequestClose={() => setOpen(false)}>
+    <Modal visible={modalVisible} transparent statusBarTranslucent navigationBarTranslucent animationType="none" onRequestClose={() => setOpen(false)}>
       {/* Real bug (2026-11-15, user report, second report on this file):
           scrolling inside the panel got "stuck" at the top/bottom overscroll
           bounce — a known React Native issue when a ScrollView sits nested
@@ -182,16 +194,29 @@ export function BurgerSideMenuPanel({ topOffset }: { topOffset: number }) {
               תפריטים/הזמנות/ניהול חשבון strip above stay visually undimmed,
               matching the mockup, even though the Pressable above it is
               full-screen (it's invisible/pointerEvents=none, so this is a
-              purely visual distinction from the tappable area). */}
+              purely visual distinction from the tappable area).
+              Real bug found live (2026-11-26, reported on a Galaxy S9,
+              second report): topOffset was measured via measureInWindow in
+              the SCREEN's own window, but this Modal now renders under both
+              system bars (statusBarTranslucent + navigationBarTranslucent
+              below) — its content area starts a status-bar's-height HIGHER
+              and extends a nav-bar's-height LOWER than the frame topOffset
+              was tuned for, which is exactly why the panel started covering
+              the tab strip at the top and bleeding into the nav buttons at
+              the bottom. insets.top/insets.bottom are those same system-bar
+              heights, so adding/bounding by them restores the original,
+              correct top edge (flush under the tab strip) and bottom edge
+              (flush above the nav buttons, not behind them). */}
           <Animated.View
             pointerEvents="none"
-            style={{ position: 'absolute', top: topOffset, bottom: 0, left: 0, right: 0, backgroundColor: '#000000', opacity: Animated.multiply(backdropOpacity, 0.4) }}
+            style={{ position: 'absolute', top: topOffset + insets.top, bottom: insets.bottom, left: 0, right: 0, backgroundColor: '#000000', opacity: Animated.multiply(backdropOpacity, 0.4) }}
           />
         </Pressable>
         <Animated.View
-          className="absolute bottom-0 w-[82%] max-w-sm"
+          className="absolute w-[82%] max-w-sm"
           style={{
-            top: topOffset,
+            top: topOffset + insets.top,
+            bottom: insets.bottom,
             ...(anchorLeft ? { left: 0 } : { right: 0 }),
             backgroundColor: colors.background,
             transform: [{ translateX }],

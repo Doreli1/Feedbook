@@ -19,7 +19,7 @@ interface Props {
 export function ConfirmModal({ visible, title, message, cancelLabel, confirmLabel, danger, onCancel, onConfirm }: Props) {
   const { isRTL } = useI18n();
   return (
-    <Modal visible={visible} transparent animationType="fade" onRequestClose={onCancel}>
+    <Modal visible={visible} transparent statusBarTranslucent navigationBarTranslucent animationType="fade" onRequestClose={onCancel}>
       <View className="flex-1 items-center justify-center bg-black/40 px-6">
         <View className="w-full max-w-sm rounded-2xl bg-white p-5">
           {/* Real bug (2026-10-28): plain full-width Texts, same

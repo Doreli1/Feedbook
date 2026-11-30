@@ -124,6 +124,12 @@ Deno.serve(async (req) => {
     return jsonResponse({ status: "declined" }, 200);
   }
   if (caller.billed_to_participant_id) {
+    // Real feature (2026-11-29, explicit user request): the owner is told
+    // the moment their friend backs out — captured before the clearing
+    // update below, since caller.billed_to_participant_id is about to
+    // become null.
+    const ownerParticipantId = caller.billed_to_participant_id;
+
     const { error: cancelError } = await admin
       .from("session_participants")
       .update({ billed_to_participant_id: null })
@@ -132,6 +138,36 @@ Deno.serve(async (req) => {
       console.error("respond-to-personal-account-link: cancel (active link) failed", cancelError);
       return errorResponse("INTERNAL_ERROR", "Failed to cancel the link", 500);
     }
+
+    // Best-effort — the cancel itself already succeeded above; a failure to
+    // notify the owner is logged, not surfaced as a failure to the diner who
+    // just correctly cancelled their own link (same "don't fail an already-
+    // successful action over its own notification" rule confirm-card-
+    // payment's own notification insert follows).
+    const { data: ownerParticipant } = await admin
+      .from("session_participants")
+      .select("user_id")
+      .eq("id", ownerParticipantId)
+      .maybeSingle();
+    if (ownerParticipant?.user_id) {
+      const { data: callerProfile } = await admin
+        .from("user_profiles")
+        .select("display_name")
+        .eq("user_id", callerId)
+        .maybeSingle();
+      const callerName = (callerProfile?.display_name ?? "").trim() || "החבר שלכם";
+      const { error: notifyError } = await admin.from("notifications").insert({
+        user_id: ownerParticipant.user_id,
+        type: "billing_link_cancelled",
+        title: `${callerName} ביטל/ה את השיתוף בחשבון`,
+        body: `${callerName} בחר/ה לחזור לשלם על חלקו/ה בחשבון המשותף באופן עצמאי.`,
+        session_id: sessionId,
+      });
+      if (notifyError) {
+        console.error("respond-to-personal-account-link: owner notification insert failed", notifyError);
+      }
+    }
+
     return jsonResponse({ status: "cancelled" }, 200);
   }
   return errorResponse("NOTHING_TO_DECLINE", "You have no pending request or active link to decline", 404);

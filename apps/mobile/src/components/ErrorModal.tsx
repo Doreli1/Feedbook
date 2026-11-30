@@ -21,7 +21,7 @@ interface Props {
 export function ErrorModal({ visible, title, message, dismissLabel, onDismiss, tone = 'error' }: Props) {
   const { isRTL } = useI18n();
   return (
-    <Modal visible={visible} transparent animationType="fade" onRequestClose={onDismiss}>
+    <Modal visible={visible} transparent statusBarTranslucent navigationBarTranslucent animationType="fade" onRequestClose={onDismiss}>
       <View className="flex-1 items-center justify-center bg-black/40 px-6">
         <View className="w-full max-w-sm rounded-2xl bg-white p-5">
           {/* Real bug (2026-10-28): plain full-width Texts, same

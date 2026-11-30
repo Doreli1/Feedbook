@@ -25,6 +25,15 @@ interface RawRow {
 // after the table_session it's about is long closed, so the diner can
 // still find it later from their profile screen. Same `notifications`
 // table, same per-user RLS, just a different `type` and no session filter.
+//
+// Widened 2026-11-29 (explicit request) to also carry 'billing_link_
+// cancelled' (respond-to-personal-account-link's own "cancel an active
+// link" branch, 20261129150000) — a different real-life event, but the
+// SAME diner-facing shape (title/body, tap-to-mark-read, survives past the
+// session) this hook already provides, so it's reused rather than built a
+// second time. The hook's own name stays as-is — "account-related notices",
+// not literally payment-only anymore, but renaming it is a bigger, unrelated
+// change than this feature needs.
 export function usePaymentNotifications(userId: string | undefined) {
   const [notifications, setNotifications] = useState<PaymentNotification[]>([]);
   const [loading, setLoading] = useState(true);
@@ -39,7 +48,7 @@ export function usePaymentNotifications(userId: string | undefined) {
       .from('notifications')
       .select('id, title, body, sent_at, read_at')
       .eq('user_id', userId)
-      .eq('type', 'payment_completed')
+      .in('type', ['payment_completed', 'billing_link_cancelled'])
       .order('sent_at', { ascending: false })
       .limit(20)
       .returns<RawRow[]>();

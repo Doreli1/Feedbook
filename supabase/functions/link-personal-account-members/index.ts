@@ -194,6 +194,51 @@ Deno.serve(async (req) => {
       console.error("link-personal-account-members: clear update failed", clearError);
       return errorResponse("INTERNAL_ERROR", "Failed to remove the deselected participants", 500);
     }
+
+    // Real feature (2026-11-29, explicit user request) — the reverse
+    // direction of respond-to-personal-account-link's own owner notification:
+    // a friend whose ALREADY-APPROVED link the owner just removed (via the
+    // X badge/picker here, not respond-to-personal-account-link) gets told,
+    // through the same mail-icon "tap to mark read" notice
+    // usePaymentNotifications.ts already serves. Scoped to
+    // billed_to_participant_id === caller.id, checked against the PRE-clear
+    // currentMembers snapshot fetched above (the update just nulled it) —
+    // a merely-pending request being withdrawn was never a real link to the
+    // other side (their own approve/decline modal just vanishes, same as
+    // GlobalBillingLinkListener's own realtime signal always did), so that
+    // case stays silent, same asymmetry as that function's own decline
+    // branch (pending vs. active). Best-effort: the removal itself already
+    // succeeded above, so a notification failure is logged, not surfaced.
+    const activeMemberIdsBeingRemoved = (currentMembers ?? [])
+      .filter((m) => idsToClear.includes(m.id) && m.billed_to_participant_id === caller.id)
+      .map((m) => m.id);
+    if (activeMemberIdsBeingRemoved.length > 0) {
+      const { data: removedParticipants } = await admin
+        .from("session_participants")
+        .select("user_id")
+        .in("id", activeMemberIdsBeingRemoved);
+      const { data: callerProfile } = await admin
+        .from("user_profiles")
+        .select("display_name")
+        .eq("user_id", callerId)
+        .maybeSingle();
+      const callerName = (callerProfile?.display_name ?? "").trim() || "החבר שהוסיף אתכם";
+      const notifyRows = (removedParticipants ?? [])
+        .filter((p): p is { user_id: string } => p.user_id !== null)
+        .map((p) => ({
+          user_id: p.user_id,
+          type: "billing_link_cancelled",
+          title: `${callerName} ביטל/ה את השיתוף בחשבון`,
+          body: `${callerName} הסיר/ה אתכם מהחשבון המשותף. התשלום על ההזמנה שלכם חזר להיות באחריותכם, כרגיל.`,
+          session_id: sessionId,
+        }));
+      if (notifyRows.length > 0) {
+        const { error: notifyError } = await admin.from("notifications").insert(notifyRows);
+        if (notifyError) {
+          console.error("link-personal-account-members: removed-member notification insert failed", notifyError);
+        }
+      }
+    }
   }
 
   return jsonResponse({ member_participant_ids: Array.from(newMemberIds) }, 200);

@@ -44,7 +44,7 @@ export function CancelReasonModal({ visible, onBack, onConfirm }: Props) {
   const canContinue = selectedKey !== null && (selectedKey !== 'other' || otherText.trim().length > 0);
 
   return (
-    <Modal visible={visible} transparent animationType="fade" onRequestClose={handleBack}>
+    <Modal visible={visible} transparent statusBarTranslucent navigationBarTranslucent animationType="fade" onRequestClose={handleBack}>
       <View className="flex-1 items-center justify-center bg-black/40 px-6">
         <View className="w-full max-w-sm rounded-2xl bg-white p-5">
           <Text className="mb-3 text-lg font-bold text-[#1B2430]">{t('cancelReasonTitle')}</Text>

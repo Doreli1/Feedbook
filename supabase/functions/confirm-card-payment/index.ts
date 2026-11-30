@@ -177,13 +177,27 @@ Deno.serve(async (req) => {
   // genuinely billed to it — never an arbitrary id the client could pass).
   const { data: participant, error: participantError } = await admin
     .from("session_participants")
-    .select("id, session_id, user_id, sub_account_number, bar_ticket_number, review_verification_code")
+    .select("id, session_id, user_id, sub_account_number, bar_ticket_number, review_verification_code, billed_to_participant_id")
     .eq("session_id", sessionId)
     .eq("user_id", callerId)
     .maybeSingle();
   if (participantError || !participant) {
     return errorResponse("FORBIDDEN", "Caller is not a participant of this session", 403);
   }
+
+  // Real bug found live (2026-11-25): a dependent (billed_to_participant_id
+  // set — added to someone else's personal account) calling this function
+  // directly used to resolve an EMPTY group below (nobody is ever billed TO
+  // a dependent), silently settling only their own order instead of the
+  // real combined account — exactly backwards from the point of
+  // AccountScreen.tsx now letting a dependent reach bill-summary.tsx at all
+  // once the owner's own account_split_mode is 'even' (see that screen's
+  // own comment): either side completing the ONE combined transaction must
+  // produce the same result. The group anchor is always the account OWNER —
+  // the caller's own billed_to_participant_id when they're a dependent, or
+  // just themselves otherwise — never the literal caller when the two
+  // differ.
+  const groupAnchorId = participant.billed_to_participant_id ?? participant.id;
 
   const { data: session, error: sessionError } = await admin
     .from("table_sessions")
@@ -195,21 +209,38 @@ Deno.serve(async (req) => {
   }
   const isBarSession = (session.tables as unknown as { table_type: string | null } | null)?.table_type === "bar";
 
-  // Combined personal-account members (2026-11-15) — anyone the caller has
-  // added to their own account via link-personal-account-members. Empty for
-  // the common/default case of a solo payer, in which case allMembers below
-  // is just [participant] and every branch that follows behaves exactly as
-  // it always did before this feature existed.
+  // Combined personal-account members (2026-11-15) — anyone billed to the
+  // group ANCHOR (not necessarily the literal caller, see groupAnchorId's
+  // own comment above) via link-personal-account-members. Empty for the
+  // common/default case of a solo payer, in which case allMembers below is
+  // just [participant] and every branch that follows behaves exactly as it
+  // always did before this feature existed.
   const { data: groupMembers, error: groupMembersError } = await admin
     .from("session_participants")
     .select("id, user_id, sub_account_number, bar_ticket_number, review_verification_code")
     .eq("session_id", sessionId)
-    .eq("billed_to_participant_id", participant.id);
+    .eq("billed_to_participant_id", groupAnchorId);
   if (groupMembersError) {
     console.error("confirm-card-payment: group members lookup failed", groupMembersError);
     return errorResponse("INTERNAL_ERROR", "Failed to look up the combined account's members", 500);
   }
-  const allMembers: GroupMember[] = [participant, ...(groupMembers ?? [])];
+  // When the caller IS a dependent, groupMembers (everyone billed to the
+  // anchor) already includes the caller's own row — only the anchor itself
+  // needs fetching separately to avoid double-counting it.
+  let anchorParticipant: GroupMember = participant;
+  if (participant.billed_to_participant_id) {
+    const { data: anchorRow, error: anchorError } = await admin
+      .from("session_participants")
+      .select("id, user_id, sub_account_number, bar_ticket_number, review_verification_code")
+      .eq("id", groupAnchorId)
+      .maybeSingle();
+    if (anchorError || !anchorRow) {
+      console.error("confirm-card-payment: anchor lookup failed", anchorError);
+      return errorResponse("INTERNAL_ERROR", "Failed to look up the account owner", 500);
+    }
+    anchorParticipant = anchorRow;
+  }
+  const allMembers: GroupMember[] = participant.billed_to_participant_id ? [anchorParticipant, ...(groupMembers ?? [])] : [participant, ...(groupMembers ?? [])];
   const allMemberIds = allMembers.map((m) => m.id);
 
   // Real duplicate-payment bug found live (2026-11-09): nothing here ever

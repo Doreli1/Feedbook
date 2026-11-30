@@ -4,6 +4,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useRouter } from 'expo-router';
 import { AccountScreen } from './account/AccountScreen';
 import { AvailabilityNoticeBanner, type AvailabilityNotice } from './AvailabilityNoticeBanner';
+import { BillSummaryModal } from '../../app/bill-summary';
 import { BurgerSideMenuPanel } from './BurgerSideMenu';
 import { CallWaiterInlineTrigger } from './CallWaiterButton';
 import { ErrorModal } from './ErrorModal';
@@ -50,6 +51,17 @@ export function OrderingScreen() {
   // that knows whether the bar's own curated menu has any food dishes at
   // all, which this screen has no way to compute on its own.
   const [availabilityNotice, setAvailabilityNotice] = useState<AvailabilityNotice | null>(null);
+  // Opens BillSummaryModal inline (2026-11-29, explicit user request/
+  // correction) — same shape as MenuBrowser.tsx's own `{selectedDish &&
+  // <DishDetailModal .../>}`: a plain boolean on this already-mounted
+  // screen, not a router.push, so the real RN <Modal> it renders handles
+  // its own open/close transition symmetrically with no Stack navigator
+  // involved at all (see BillSummaryModal's own comment for the full
+  // story of why a routed screen couldn't get this right). Owned HERE
+  // rather than inside AccountScreen itself — BillSummaryModal already
+  // imports from AccountScreen.tsx (ParticipantsRow/StripCell), and this
+  // screen already imports both with no cycle between them.
+  const [billSummaryOpen, setBillSummaryOpen] = useState(false);
   const subAccountNumber = useTableSessionStore((s) => s.subAccountNumber);
   const sessionId = useTableSessionStore((s) => s.sessionId);
   const participantId = useTableSessionStore((s) => s.participantId);
@@ -191,7 +203,7 @@ export function OrderingScreen() {
           />
         )}
         {activeTab === 'orders' && <OrderTracker focusRequest={orderFocus} onFocusHandled={() => setOrderFocus(null)} />}
-        {activeTab === 'account' && <AccountScreen />}
+        {activeTab === 'account' && <AccountScreen onRequestBillSummary={() => setBillSummaryOpen(true)} />}
       </Animated.View>
 
       <BurgerSideMenuPanel topOffset={chromeBottom} />
@@ -250,6 +262,8 @@ export function OrderingScreen() {
         dismissLabel={t('gotIt')}
         onDismiss={handleSessionClosedDismiss}
       />
+
+      {billSummaryOpen && <BillSummaryModal onClose={() => setBillSummaryOpen(false)} />}
     </View>
   );
 }

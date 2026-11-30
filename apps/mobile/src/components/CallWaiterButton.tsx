@@ -15,7 +15,7 @@ import { colors } from '../theme';
 function WaiterCalledModal({ visible, onDismiss, t }: { visible: boolean; onDismiss: () => void; t: (key: TranslationKey) => string }) {
   const { isRTL } = useI18n();
   return (
-    <Modal visible={visible} transparent animationType="fade" onRequestClose={onDismiss}>
+    <Modal visible={visible} transparent statusBarTranslucent navigationBarTranslucent animationType="fade" onRequestClose={onDismiss}>
       <View className="flex-1 items-center justify-center bg-black/40 px-6">
         <View className="w-full max-w-sm items-center rounded-2xl bg-white p-5">
           <View className="mb-3 h-12 w-12 items-center justify-center rounded-full" style={{ backgroundColor: colors.successSoft }}>

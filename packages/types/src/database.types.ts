@@ -587,14 +587,14 @@ isOneToOne: false
                   ]
                 },"order_items": {
                   Row: {
-                    "cancellation_reason": string | null,"cancellation_restocked": boolean | null,"dish_id": string,"dish_size_option_id": string | null,"edited_at": string | null,"id": string,"modifiers": Json | null,"order_id": string,"quantity": number,"status": string,"status_updated_at": string,"unit_price": number
+                    "cancellation_reason": string | null,"cancellation_restocked": boolean | null,"discount_percent_at_order": number | null,"dish_id": string,"dish_size_option_id": string | null,"edited_at": string | null,"id": string,"modifiers": Json | null,"order_id": string,"quantity": number,"status": string,"status_updated_at": string,"unit_price": number
                   }
                   ComputedFields: never
                   Insert: {
-                    "cancellation_reason"?: string | null,"cancellation_restocked"?: boolean | null,"dish_id": string,"dish_size_option_id"?: string | null,"edited_at"?: string | null,"id"?: string,"modifiers"?: Json | null,"order_id": string,"quantity"?: number,"status"?: string,"status_updated_at"?: string,"unit_price": number
+                    "cancellation_reason"?: string | null,"cancellation_restocked"?: boolean | null,"discount_percent_at_order"?: number | null,"dish_id": string,"dish_size_option_id"?: string | null,"edited_at"?: string | null,"id"?: string,"modifiers"?: Json | null,"order_id": string,"quantity"?: number,"status"?: string,"status_updated_at"?: string,"unit_price": number
                   }
                   Update: {
-                    "cancellation_reason"?: string | null,"cancellation_restocked"?: boolean | null,"dish_id"?: string,"dish_size_option_id"?: string | null,"edited_at"?: string | null,"id"?: string,"modifiers"?: Json | null,"order_id"?: string,"quantity"?: number,"status"?: string,"status_updated_at"?: string,"unit_price"?: number
+                    "cancellation_reason"?: string | null,"cancellation_restocked"?: boolean | null,"discount_percent_at_order"?: number | null,"dish_id"?: string,"dish_size_option_id"?: string | null,"edited_at"?: string | null,"id"?: string,"modifiers"?: Json | null,"order_id"?: string,"quantity"?: number,"status"?: string,"status_updated_at"?: string,"unit_price"?: number
                   }
                   Relationships: [
                     {
@@ -867,14 +867,14 @@ isOneToOne: false
                   ]
                 },"session_participants": {
                   Row: {
-                    "bar_ticket_number": number | null,"billed_to_participant_id": string | null,"id": string,"is_host": boolean,"joined_at": string,"left_at": string | null,"left_reason": string | null,"left_reason_other": string | null,"pending_billing_request_at": string | null,"pending_billing_request_from": string | null,"review_verification_code": string,"session_id": string,"sub_account_number": string,"user_id": string | null
+                    "account_split_mode": string,"bar_ticket_number": number | null,"billed_to_participant_id": string | null,"id": string,"is_host": boolean,"joined_at": string,"left_at": string | null,"left_reason": string | null,"left_reason_other": string | null,"pending_billing_request_at": string | null,"pending_billing_request_from": string | null,"review_verification_code": string,"session_id": string,"sub_account_number": string,"user_id": string | null
                   }
                   ComputedFields: never
                   Insert: {
-                    "bar_ticket_number"?: number | null,"billed_to_participant_id"?: string | null,"id"?: string,"is_host"?: boolean,"joined_at"?: string,"left_at"?: string | null,"left_reason"?: string | null,"left_reason_other"?: string | null,"pending_billing_request_at"?: string | null,"pending_billing_request_from"?: string | null,"review_verification_code": string,"session_id": string,"sub_account_number": string,"user_id"?: string | null
+                    "account_split_mode"?: string,"bar_ticket_number"?: number | null,"billed_to_participant_id"?: string | null,"id"?: string,"is_host"?: boolean,"joined_at"?: string,"left_at"?: string | null,"left_reason"?: string | null,"left_reason_other"?: string | null,"pending_billing_request_at"?: string | null,"pending_billing_request_from"?: string | null,"review_verification_code": string,"session_id": string,"sub_account_number": string,"user_id"?: string | null
                   }
                   Update: {
-                    "bar_ticket_number"?: number | null,"billed_to_participant_id"?: string | null,"id"?: string,"is_host"?: boolean,"joined_at"?: string,"left_at"?: string | null,"left_reason"?: string | null,"left_reason_other"?: string | null,"pending_billing_request_at"?: string | null,"pending_billing_request_from"?: string | null,"review_verification_code"?: string,"session_id"?: string,"sub_account_number"?: string,"user_id"?: string | null
+                    "account_split_mode"?: string,"bar_ticket_number"?: number | null,"billed_to_participant_id"?: string | null,"id"?: string,"is_host"?: boolean,"joined_at"?: string,"left_at"?: string | null,"left_reason"?: string | null,"left_reason_other"?: string | null,"pending_billing_request_at"?: string | null,"pending_billing_request_from"?: string | null,"review_verification_code"?: string,"session_id"?: string,"sub_account_number"?: string,"user_id"?: string | null
                   }
                   Relationships: [
                     {
@@ -1164,8 +1164,11 @@ isOneToOne: false
                            },
 "session_participant_profiles":
 { Args: { "p_session_id": string }; Returns: {
-              "billed_to_participant_id": string,"display_name": string,"is_host": boolean,"left_at": string,"participant_id": string,"pending_billing_request_at": string,"pending_billing_request_from": string,"profile_photo_url": string
+              "account_split_mode": string,"billed_to_participant_id": string,"display_name": string,"is_host": boolean,"left_at": string,"participant_id": string,"pending_billing_request_at": string,"pending_billing_request_from": string,"profile_photo_url": string
             }[]
+                           },
+"set_account_split_mode":
+{ Args: { "p_session_id": string,"p_split_mode": string }; Returns: undefined
                            },
 "update_order_item_transaction":
 { Args: { "p_dish_size_option_id": string,"p_modifier_selections": Json,"p_order_item_id": string,"p_quantity": number }; Returns: number

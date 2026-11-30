@@ -7,16 +7,44 @@ export interface AccountItem {
   id: string;
   participantId: string;
   dishName: string;
+  // Dish's own serving-size choice (order_items.dish_size_option_id) — null
+  // for a dish with no size options, and always null on an 'addon' row (see
+  // `kind` below). Added 2026-11-29, explicit request to merge duplicate
+  // dish lines into one summed-quantity row, matching the Web Admin's own
+  // mergeAccountItemsByDish (apps/web/src/screens/AccountsScreen.tsx) —
+  // that merge key needs this field to tell two differently-sized servings
+  // of the same dish apart, same reasoning as that function's own comment.
+  sizeOptionName: string | null;
   quantity: number;
   unitPrice: number;
+  // 'dish' for a real order_items row, 'addon' for one of its OWN priced
+  // modifiers flattened into a separate row below (2026-10-11 feature) —
+  // added 2026-11-29 alongside sizeOptionName so AccountScreen.tsx's own
+  // merge step can keep a dish's merge bucket separate from an add-on's
+  // even if they ever happened to share the same display label and price
+  // (the web side's own mergeAccountItemsByDish guards against exactly this
+  // with a 'dish:'/'addon:' key prefix — same precaution here).
+  kind: 'dish' | 'addon';
+  // The discount actually applied to THIS dish at order time
+  // (order_items.discount_percent_at_order, 20261129120000) — null means no
+  // discount. Always null on an 'addon' row; discounts in this schema apply
+  // to a dish/size, never to a modifier. A snapshot, not derived from the
+  // dish's CURRENT discount config, on purpose (explicit user decision,
+  // 2026-11-29) — the dish's own discount can change or disappear after the
+  // order was placed, and this screen is a record of what was actually
+  // charged, not a live re-quote. Drives AccountItemsTable's own "חסכו X%"
+  // badge, same convention/colors as PriceRow's menu-browsing one.
+  discountPercent: number | null;
 }
 
 interface RawRow {
   id: string;
   quantity: number;
   unit_price: number;
+  discount_percent_at_order: number | null;
   orders: { participant_id: string; session_id: string; placed_at: string } | null;
   dishes: { name: string } | null;
+  dish_size_options: { name: string } | null;
   order_item_modifiers:
     | {
         modifier_option_id: string;
@@ -54,7 +82,7 @@ export function useAccountItems(sessionId: string | null) {
     const { data } = await supabase
       .from('order_items')
       .select(
-        'id, quantity, unit_price, orders!inner(participant_id, session_id, placed_at), dishes!inner(name), order_item_modifiers(modifier_option_id, serving_variant_id, price_delta_at_order, dish_modifier_options(name), modifier_option_serving_variants(name, container_type))',
+        'id, quantity, unit_price, discount_percent_at_order, orders!inner(participant_id, session_id, placed_at), dishes!inner(name), dish_size_options(name), order_item_modifiers(modifier_option_id, serving_variant_id, price_delta_at_order, dish_modifier_options(name), modifier_option_serving_variants(name, container_type))',
       )
       .eq('orders.session_id', sessionId)
       .neq('status', 'cancelled')
@@ -83,8 +111,11 @@ export function useAccountItems(sessionId: string | null) {
         id: row.id,
         participantId: row.orders.participant_id,
         dishName: row.dishes.name,
+        sizeOptionName: row.dish_size_options?.name ?? null,
         quantity: row.quantity,
         unitPrice: row.unit_price,
+        kind: 'dish',
+        discountPercent: row.discount_percent_at_order,
       });
 
       // Each PRICED modifier/add-on gets its own separate row (2026-10-11,
@@ -102,8 +133,11 @@ export function useAccountItems(sessionId: string | null) {
           id: `${row.id}-${m.modifier_option_id}-${m.serving_variant_id ?? 'none'}`,
           participantId: row.orders.participant_id,
           dishName: variant ? `${optionName} (${variant.name} · ${containerLabel})` : optionName,
+          sizeOptionName: null,
           quantity: row.quantity,
           unitPrice: m.price_delta_at_order,
+          kind: 'addon',
+          discountPercent: null,
         });
       }
     }

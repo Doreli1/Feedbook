@@ -243,7 +243,7 @@ export default function ProfileScreen() {
         </Pressable>
       </View>
 
-      <Modal visible={editingName} transparent animationType="fade" onRequestClose={() => setEditingName(false)}>
+      <Modal visible={editingName} transparent statusBarTranslucent navigationBarTranslucent animationType="fade" onRequestClose={() => setEditingName(false)}>
         <View className="flex-1 items-center justify-center bg-black/40 px-6">
           <View className="w-full max-w-sm rounded-2xl bg-white p-5">
             {/* Real bug (2026-10-28): plain full-width Texts, same

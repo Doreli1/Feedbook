@@ -1,5 +1,6 @@
 import { createContext, useContext, useRef, useState, type ReactNode } from 'react';
 import { ActivityIndicator, Dimensions, Modal, Pressable, ScrollView, Text, View, type ViewInstance } from 'react-native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useRouter } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
 import { useI18n, visualRowDirection, physicalReadingEnd, physicalReadingStart } from '../lib/i18n';
@@ -60,14 +61,25 @@ function BubblePanel({
 // `panelWidth` lets this clamp both anchors so the panel's far edge can
 // never cross the opposite side of the screen, regardless of where the
 // icon measures to.
+// topInset (2026-11-26, reported on a Galaxy S9): the icon's own y is
+// measured in the SCREEN's window via measureInWindow, but the dropdown's
+// panel renders inside a <Modal> with statusBarTranslucent + navigationBarTranslucent
+// (see this file's own Modal usages below) — its content area now starts
+// at the literal top of the physical screen, one status-bar's-height
+// HIGHER than the frame this `top` value used to be rendered into before
+// those props were added. Without compensating, the panel now opens that
+// much too high, covering the icon instead of sitting just below it
+// (exactly the regression reported). insets.top is that same status-bar
+// height, so adding it restores the original, correct gap below the icon.
 function measureAnchor(
   iconRef: { current: ViewInstance | null },
   setAnchor: (a: { top: number; left?: number; right?: number }) => void,
   panelWidth: number,
+  topInset: number,
 ) {
   iconRef.current?.measureInWindow((x, y, width, height) => {
     const screenWidth = Dimensions.get('window').width;
-    const top = y + height + 8;
+    const top = y + height + 8 + topInset;
     const maxInset = Math.max(16, screenWidth - panelWidth - 16);
     if (x + width / 2 > screenWidth / 2) {
       setAnchor({ top, right: Math.min(Math.max(16, screenWidth - (x + width)), maxInset) });
@@ -264,9 +276,10 @@ export function HeaderMenu({ icon = 'ellipsis-vertical' }: { icon?: 'ellipsis-ve
   // before the first real measurement lands.
   const [anchor, setAnchor] = useState<{ top: number; left?: number; right?: number }>({ top: 96, right: 16 });
   const iconRef = useRef<ViewInstance>(null);
+  const insets = useSafeAreaInsets();
 
   function openMenu() {
-    measureAnchor(iconRef, setAnchor, 224); // w-56
+    measureAnchor(iconRef, setAnchor, 224, insets.top); // w-56
     setOpen(true);
   }
   // Only a diner with a live table (restaurantId set) has a restaurant to
@@ -289,7 +302,7 @@ export function HeaderMenu({ icon = 'ellipsis-vertical' }: { icon?: 'ellipsis-ve
         </View>
       </Pressable>
 
-      <Modal visible={open} transparent animationType="fade" onRequestClose={close}>
+      <Modal visible={open} transparent statusBarTranslucent navigationBarTranslucent animationType="fade" onRequestClose={close}>
         <Pressable className="flex-1 bg-black/40" onPress={close}>
           <Pressable
             onPress={(e) => e.stopPropagation()}
@@ -394,9 +407,10 @@ export function HeaderMailIcon() {
   // dropdown and BubblePanel's own comment — replaces a fixed mt-24 guess.
   const [anchor, setAnchor] = useState<{ top: number; left?: number; right?: number }>({ top: 96, right: 16 });
   const iconRef = useRef<ViewInstance>(null);
+  const insets = useSafeAreaInsets();
 
   function openPanel() {
-    measureAnchor(iconRef, setAnchor, 320); // w-80
+    measureAnchor(iconRef, setAnchor, 320, insets.top); // w-80
     setOpen(true);
   }
 
@@ -407,6 +421,12 @@ export function HeaderMailIcon() {
   // (reported gap, 2026-10-18). Comparing against the live store's own
   // sessionId is what "already here, nothing to return to" actually means.
   const hasPendingReminder = !!reminder && reminder.sessionId !== currentSessionId;
+
+  // Same numbered-pill badge as HeaderBellIcon's own unreadCount (2026-11-29,
+  // explicit user request: match "design and definition" exactly, not just
+  // a plain dot) — the open-session reminder has no count of its own (just
+  // a single boolean), so it counts as 1 toward this combined badge.
+  const mailUnreadCount = paymentUnreadCount + (hasPendingReminder ? 1 : 0);
 
   function handleReturn() {
     if (!reminder) return;
@@ -443,16 +463,18 @@ export function HeaderMailIcon() {
               I18nManager.isRTL flag as RN's own `end` does (see i18n.tsx's
               physicalReadingEnd comment), not the actual language.
               Computed explicitly instead. */}
-          {(hasPendingReminder || paymentUnreadCount > 0) && (
+          {mailUnreadCount > 0 && (
             <View
-              className="absolute -top-0.5 h-2 w-2 rounded-full"
-              style={{ [physicalReadingEnd(isRTL)]: -2, backgroundColor: colors.danger }}
-            />
+              className="absolute -top-1.5 min-w-[16px] items-center justify-center rounded-full px-1"
+              style={{ height: 16, backgroundColor: colors.danger, [physicalReadingEnd(isRTL)]: -6 }}
+            >
+              <Text className="text-[10px] font-bold leading-none text-white">{mailUnreadCount > 99 ? '99+' : mailUnreadCount}</Text>
+            </View>
           )}
         </View>
       </Pressable>
 
-      <Modal visible={open} transparent animationType="fade" onRequestClose={() => setOpen(false)}>
+      <Modal visible={open} transparent statusBarTranslucent navigationBarTranslucent animationType="fade" onRequestClose={() => setOpen(false)}>
         <Pressable className="flex-1 bg-black/40" onPress={() => setOpen(false)}>
           <BubblePanel anchor={anchor} maxHeight={384}>
             <Pressable onPress={(e) => e.stopPropagation()}>
@@ -552,9 +574,10 @@ export function HeaderBellIcon({ onNavigate }: { onNavigate?: (target: { orderId
   // Measured anchor (2026-10-28) — same approach as HeaderMailIcon's own.
   const [anchor, setAnchor] = useState<{ top: number; left?: number; right?: number }>({ top: 96, right: 16 });
   const iconRef = useRef<ViewInstance>(null);
+  const insets = useSafeAreaInsets();
 
   function openPanel() {
-    measureAnchor(iconRef, setAnchor, 320); // w-80
+    measureAnchor(iconRef, setAnchor, 320, insets.top); // w-80
     setOpen(true);
   }
 
@@ -576,7 +599,7 @@ export function HeaderBellIcon({ onNavigate }: { onNavigate?: (target: { orderId
         </View>
       </Pressable>
 
-      <Modal visible={open} transparent animationType="fade" onRequestClose={() => setOpen(false)}>
+      <Modal visible={open} transparent statusBarTranslucent navigationBarTranslucent animationType="fade" onRequestClose={() => setOpen(false)}>
         <Pressable className="flex-1 bg-black/40" onPress={() => setOpen(false)}>
           <BubblePanel anchor={anchor} maxHeight={384}>
             <Pressable onPress={(e) => e.stopPropagation()}>

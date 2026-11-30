@@ -458,7 +458,7 @@ const translations = {
     billedToSomeoneElseButton: 'חבר משלם על החשבון שלכם',
     billingLinkInfoTitle: '{name} משלם/ת על החשבון שלכם',
     billingLinkInfoMessage: '{name} אישר/ה לשלם עבור החשבון האישי שלכם (מספר {account}). ברגע שהתשלום יבוצע, החשבון שלכם ייסגר בדיוק כאילו שילמתם בעצמכם.',
-    billingLinkCancelButton: 'בטלו ואשלם בעצמי',
+    billingLinkCancelButton: 'לבטל ולשלם בעצמי',
     billingLinkCancelFailedTitle: 'לא הצלחנו לבטל',
     billingLinkCancelFailedMessage: 'משהו השתבש בביטול ההסדר. נסו שוב בעוד רגע.',
     // Real-time approval request (2026-11-17, explicit request) — shown
@@ -496,6 +496,10 @@ const translations = {
     // its two siblings below) is a money figure to pay, not a description of
     // what was ordered.
     billSummaryMyOwnOrderLabel: 'הסכום האישי שלך',
+    // Per-member breakdown line (2026-11-26, explicit user request) — "הסכום
+    // של {name}", not a bare name, so it reads as one itemized list with
+    // billSummaryMyOwnOrderLabel above it, same "סכום" convention.
+    billSummaryMemberOrderLabel: 'הסכום של {name}',
     billSummaryTotalLabel: 'מחיר',
     // Real split/full-payment choice (2026-11-15, replaces the old
     // "coming soon" placeholder) — shown only once at least one friend has
@@ -505,7 +509,7 @@ const translations = {
     // exists, see bill-summary.tsx's own combinedSubtotal/myShareOfCombined.
     billSummarySplitEquallyButton: 'חלוקה שווה בין כולם',
     billSummaryPayFullForGroupButton: 'תשלום מלא עליי',
-    billSummaryGroupOrderLabel: 'הסכום המשותף ({n} סועדים)',
+    billSummaryGroupOrderLabel: 'סך הכל מחיר ({n} סועדים)',
     // Tied explicitly to "ההזמנה המשותפת" above it (2026-11-15, wording
     // pass) rather than a bare "your share", so the two lines read as one
     // clear pair: the combined total, then your own slice of it.
@@ -544,6 +548,12 @@ const translations = {
     // same condition.
     billSummaryPendingRequestBlocksPaymentMessage: 'לא ניתן לבצע תשלום כל עוד יש בקשת הוספת חבר הממתינה לאישור. בטלו את הבקשה כדי לשלם באופן עצמאי, או המתינו לתשובת החבר.',
     cancelPendingRequestButton: 'ביטול הבקשה',
+    // Real bug found live (2026-11-25): a dependent whose group owner picked
+    // "תשלום מלא עליי" still saw the regular pay flow (tip choice, payment
+    // method, a "בצעו תשלום" button) for a bill that isn't theirs to settle
+    // anymore — same notice styling as billSummaryPendingRequestBlocksPaymentMessage,
+    // shown instead of the whole tip/payment section once ownerCoversInFull.
+    billSummaryOwnerCoversInFullMessage: '{name} בחר/ה לשלם את החשבון המשותף במלואו — אין צורך שתשלמו דבר. אם תרצו לשלם בעצמכם, אפשר לבטל ולשלם רק את החלק שלכם.',
     // Real bug found live (2026-11-25): tip percent used to always be
     // calculated from this diner's own personal subtotal, even once a friend
     // was added to the account — made an explicit choice instead of always
@@ -997,10 +1007,11 @@ const translations = {
     addAccountMembersInfoExplanation: "When you add other members from the table to your personal account, their orders become part of your account — so you can pay for them, or split the total evenly between you.",
     billSummaryDinerLineLabel: 'Diner {n}',
     billSummaryMyOwnOrderLabel: 'Your own amount',
+    billSummaryMemberOrderLabel: "{name}'s amount",
     billSummaryTotalLabel: 'Total',
     billSummarySplitEquallyButton: 'Split equally between everyone',
     billSummaryPayFullForGroupButton: "It's on me",
-    billSummaryGroupOrderLabel: 'Combined amount ({n} diners)',
+    billSummaryGroupOrderLabel: 'Total price ({n} diners)',
     billSummaryYourShareLabel: 'Your share of the combined amount',
     billSummaryTipTitle: 'Team appreciation',
     billSummaryTipEncouragementMessage: 'Your tip is shared among the whole team that took care of you today, and it really makes a difference for them — whatever percentage you choose is deeply appreciated.',
@@ -1012,6 +1023,7 @@ const translations = {
     billSummaryTipRequiredHint: 'Pick a tip percentage to continue — 0% works too.',
     billSummaryPendingRequestBlocksPaymentMessage: 'You can’t pay while a friend request is still awaiting approval. Cancel it to pay on your own, or wait for your friend’s answer.',
     cancelPendingRequestButton: 'Cancel request',
+    billSummaryOwnerCoversInFullMessage: '{name} chose to cover the whole combined bill — there’s nothing for you to pay. If you’d rather pay on your own, you can cancel and pay just your own share.',
     billSummaryTipBaseLabel: 'Calculate the tip from:',
     billSummaryTipBasePersonalButton: 'My own account',
     billSummaryTipBaseCombinedButton: 'The combined total (with friends)',

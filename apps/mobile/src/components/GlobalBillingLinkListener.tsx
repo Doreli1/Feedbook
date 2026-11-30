@@ -97,7 +97,7 @@ export function GlobalBillingLinkListener() {
 
   return (
     <>
-      <Modal visible={requester !== null} transparent animationType="fade" onRequestClose={() => {}}>
+      <Modal visible={requester !== null} transparent statusBarTranslucent navigationBarTranslucent animationType="fade" onRequestClose={() => {}}>
         <View className="flex-1 items-center justify-center bg-black/60 px-6">
           <View className="w-full max-w-sm items-center rounded-2xl bg-white p-5" style={{ position: 'relative' }}>
             {/* Countdown badge (2026-11-25, explicit user request) — fixed
@@ -157,7 +157,7 @@ export function GlobalBillingLinkListener() {
         onDismiss={() => setRequestErrorMessage(null)}
       />
 
-      <Modal visible={showPaidByFriend} transparent animationType="fade" onRequestClose={handlePaidByFriendDone}>
+      <Modal visible={showPaidByFriend} transparent statusBarTranslucent navigationBarTranslucent animationType="fade" onRequestClose={handlePaidByFriendDone}>
         <View className="flex-1 items-center justify-center bg-black/40 px-6">
           <View className="w-full max-w-sm items-center rounded-2xl bg-white p-5">
             <View className="mb-3 h-12 w-12 items-center justify-center rounded-full" style={{ backgroundColor: colors.successSoft }}>

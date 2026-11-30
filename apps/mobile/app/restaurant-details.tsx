@@ -337,7 +337,7 @@ export default function RestaurantDetailsScreen() {
         </View>
       )}
 
-      <Modal visible={certificateVisible} transparent animationType="fade" onRequestClose={() => setCertificateVisible(false)}>
+      <Modal visible={certificateVisible} transparent statusBarTranslucent navigationBarTranslucent animationType="fade" onRequestClose={() => setCertificateVisible(false)}>
         <View className="flex-1 items-center justify-center bg-black/60 px-6">
           <View className="w-full max-w-sm rounded-2xl bg-white p-5">
             <Text className="mb-3 text-center text-lg font-bold text-[#1B2430]">{t('kosherCertificateTitle')}</Text>
@@ -375,7 +375,7 @@ export default function RestaurantDetailsScreen() {
         </View>
       </Modal>
 
-      <Modal visible={certificateZoomVisible} animationType="fade" onRequestClose={() => setCertificateZoomVisible(false)}>
+      <Modal visible={certificateZoomVisible} statusBarTranslucent navigationBarTranslucent animationType="fade" onRequestClose={() => setCertificateZoomVisible(false)}>
         <View className="flex-1 items-center justify-center bg-black">
           {info.kosherCertificateUrl && (
             <Image

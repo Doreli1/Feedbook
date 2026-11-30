@@ -28,6 +28,16 @@ export interface SessionParticipant {
   // pendingBillingRequestFrom is null; the two are always set/cleared
   // together server-side.
   pendingBillingRequestAt: string | null;
+  // Real bug found live (2026-11-25): a friend added to someone else's
+  // account always saw their own payment blocked, even when the owner had
+  // chosen an even split (where either side paying, or the friend covering
+  // their own share, is exactly the point) rather than "pay in full for
+  // everyone". This is the owner's own live choice — 'even' (default) or
+  // 'full' — written by bill-summary.tsx's own set_account_split_mode RPC
+  // call; a dependent reads the OWNER's row (found via their own
+  // billedToParticipantId), never their own, since they don't make this
+  // choice themselves.
+  accountSplitMode: 'even' | 'full';
 }
 
 // Table-mates row (ניהול חשבון, מוקאפים 10.1/10.2) — every participant who
@@ -64,6 +74,7 @@ export function useSessionParticipants(sessionId: string | null) {
         leftAt: row.left_at,
         pendingBillingRequestFrom: row.pending_billing_request_from,
         pendingBillingRequestAt: row.pending_billing_request_at,
+        accountSplitMode: row.account_split_mode === 'full' ? 'full' : 'even',
       })),
     );
     setLoading(false);

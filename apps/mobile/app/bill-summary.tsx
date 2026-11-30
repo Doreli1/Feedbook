@@ -1,10 +1,10 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Image, Modal, Pressable, ScrollView, Text, TextInput, View } from 'react-native';
 import { KeyboardAwareScrollView } from 'react-native-keyboard-aware-scroll-view';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useRouter } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
-import { AppHeader, HeaderBackButton, HeaderMenu } from '../src/components/AppHeader';
+import { AppHeader, HeaderBackButton, HeaderMailIcon, HeaderMenu } from '../src/components/AppHeader';
 import { FeedbookWordmark } from '../src/components/FeedbookWordmark';
 import { ErrorModal } from '../src/components/ErrorModal';
 import { CallWaiterModals, useCallWaiter } from '../src/components/CallWaiterButton';
@@ -62,8 +62,36 @@ import { colors } from '../src/theme';
 // makes for themselves, with no pre-selected default — see tipMode's own
 // comment below for why 0% has to be an explicit tap, not an implicit
 // starting state.
-export default function BillSummaryScreen() {
+// Exported separately from the default route below (2026-11-29, explicit
+// user request/correction) — this screen used to be reachable ONLY as a
+// pushed route (router.push('/bill-summary')), and every attempt to make
+// its OWN pop transition slide down at the same speed as its push-in
+// (native-stack animation/gestureDirection tweaks, presentation: 'modal'
+// with or without a wrapping RN <Modal>, a fully custom Reanimated-driven
+// slide) either didn't animate the pop at all, left a blank gap, or
+// animated both directions at visibly different speeds — confirmed for
+// real on-device, with full app restarts ruling out Metro staleness, and
+// on both the header back button and the hardware back button. The
+// screen the user pointed to as "this already works perfectly" —
+// MenuBrowser.tsx's own DishDetailModal — never goes through router
+// push/pop AT ALL: it's a plain component, conditionally rendered from a
+// boolean in its ALREADY-MOUNTED parent (MenuBrowser's own `{selectedDish
+// && <DishDetailModal .../>}`), wrapped in exactly one native <Modal
+// animationType="slide">, which handles both directions symmetrically by
+// itself with zero JS-side timing code. This component now matches that
+// exact shape: OrderingScreen.tsx renders it the same way (a boolean +
+// this component, not a route push), passing onClose to close it —
+// OrderingScreen rather than AccountScreen.tsx itself, since this file
+// already imports FROM AccountScreen.tsx (ParticipantsRow/StripCell
+// below) and importing back the other way would make the two circular;
+// AccountScreen instead just calls an onRequestBillSummary prop
+// OrderingScreen passes it. The default export below is a thin fallback
+// for the one case that still needs a real route — goBackOrHome's own
+// doc comment: an OS process resume landing directly on this screen with
+// no stack behind it.
+export function BillSummaryModal({ onClose }: { onClose?: () => void }) {
   const router = useRouter();
+  const dismiss = onClose ?? (() => goBackOrHome(router));
   const { t, isRTL } = useI18n();
   const rowDirection = visualRowDirection(isRTL);
   const insets = useSafeAreaInsets();
@@ -85,6 +113,23 @@ export default function BillSummaryScreen() {
 
   const { items } = useAccountItems(sessionId);
   const { participants, refresh: refreshParticipants } = useSessionParticipants(sessionId);
+  const me = participants.find((p) => p.participantId === participantId);
+
+  // Real bug found live (2026-11-25): a diner ADDED to someone else's
+  // personal account always found their own payment blocked entirely on
+  // AccountScreen.tsx, even when the owner had chosen an even split, where
+  // this diner paying their own share (or either side completing the one
+  // combined transaction) is exactly the point. AccountScreen.tsx now only
+  // blocks them when the owner's own account_split_mode is 'full' (see its
+  // own comment) — once let through, THIS screen must correctly show/settle
+  // the OWNER's group, not assume the viewer always IS the owner.
+  // groupAnchorId is the owner either way: the viewer's own
+  // billedToParticipantId when they're a dependent, or just themselves when
+  // they're not (or haven't been added to anyone). Every combined-group
+  // computation below keys off this, not participantId directly, so this
+  // screen renders identically for the owner and for a dependent.
+  const groupAnchorId = me?.billedToParticipantId ?? participantId;
+  const isDependent = me?.billedToParticipantId != null;
 
   // Real feature (2026-11-15, explicit request): who's currently billed to
   // THIS diner's own account (see session_participants.billed_to_participant_id,
@@ -101,7 +146,16 @@ export default function BillSummaryScreen() {
   // checked this before — session_participant_profiles() didn't even
   // expose left_at until now). A departed diner has nothing left to
   // combine; both lists below are scoped to who's still actually there.
+  // Kept participantId-based (not groupAnchorId) deliberately — membership
+  // management (this section) is owner-only; a dependent never manages
+  // anyone's membership, including their own, so this is always empty for
+  // them regardless, and every UI entry point below is hidden via
+  // isDependent anyway (defense in depth, not load-bearing on its own).
   const myAccountMembers = participants.filter((p) => p.billedToParticipantId === participantId && p.leftAt === null);
+  // The real combined group for PRICING/display purposes — anchored on the
+  // owner (groupAnchorId) so this is identical whichever side is viewing.
+  const groupMembers = participants.filter((p) => p.billedToParticipantId === groupAnchorId && p.leftAt === null);
+  const hasGroup = groupMembers.length > 0;
   // Real consent flow (2026-11-17, explicit request): adding a friend no
   // longer takes effect unilaterally — it sends a request (pendingBillingRequestFrom)
   // that the friend must approve themselves (the global listener in
@@ -129,7 +183,25 @@ export default function BillSummaryScreen() {
   // approved members count here — a still-pending request isn't part of the
   // bill yet, matching confirm-card-payment's own billed_to_participant_id-
   // only group fetch.
-  const combinedGroupParticipantIds = [participantId, ...myAccountMembers.map((m) => m.participantId)];
+  const combinedGroupParticipantIds = [groupAnchorId, ...groupMembers.map((m) => m.participantId)];
+  // Real bug found live (2026-11-27, two rounds): ParticipantsRow's own
+  // ordering convention ("oldest participant rightmost, '+' rendered last so
+  // RTL's row-reverse puts it leftmost" — see that component's own comment)
+  // assumes array order already puts whoever should anchor the row first —
+  // true for the plain session-join order AccountScreen.tsx's own carousel
+  // uses, but not for this one, where a table-mate can have joined the
+  // session long before being added to this personal account. First attempt
+  // anchored on groupAnchorId (the account OWNER) always first — wrong per
+  // explicit correction: on a DEPENDENT's own screen, it put the OWNER
+  // rightmost/primary and the viewer's own avatar second, when the viewer
+  // wants to see THEMSELF first regardless of which role they hold (owner or
+  // dependent) — "this is MY screen" outranks "who's the billing anchor".
+  // Explicitly reordered to always put the viewer's own participantId first,
+  // then everyone else in the combined group, instead of trusting either
+  // session join order or the anchor/member distinction.
+  const combinedGroupParticipantsOrdered = [participantId, ...combinedGroupParticipantIds.filter((id) => id !== participantId)]
+    .map((id) => participants.find((p) => p.participantId === id))
+    .filter((p): p is (typeof participants)[number] => p != null);
   const eligibleFriends = participants.filter(
     (p) =>
       p.participantId !== participantId &&
@@ -209,6 +281,24 @@ export default function BillSummaryScreen() {
     void submitAccountMembership(myAccountMembers.filter((m) => m.participantId !== removeParticipantId).map((m) => m.participantId));
   }
 
+  // Routes the carousel's X badge to the right action for who's viewing
+  // (2026-11-29, explicit user request, corrected same day after live
+  // testing: the X must sit on the OTHER person's avatar on BOTH sides, not
+  // on the viewer's own — the owner's X already sat on the friend's avatar
+  // to remove them; the first version of this put the dependent's X on
+  // their OWN avatar instead of on the owner's, backwards from that same
+  // "X is on the other party" convention). removableParticipantIds below
+  // only ever contains groupAnchorId (the owner) while isDependent, so any
+  // click here is unambiguously "cancel my own link" — same
+  // handleCancelBillingLink the even-split button above already uses.
+  function handleRemoveParticipantFromCarousel(removeParticipantId: string) {
+    if (isDependent) {
+      void handleCancelBillingLink();
+      return;
+    }
+    handleRemoveAccountMember(removeParticipantId);
+  }
+
   // The explicit "cancel" action next to the pending-request payment-block
   // notice below (2026-11-25, user request) — posts only the already-
   // APPROVED members as the desired set, so link-personal-account-members
@@ -239,7 +329,6 @@ export default function BillSummaryScreen() {
     }
   }, [pendingRequestCountdown, hasPendingRequest]);
 
-  const me = participants.find((p) => p.participantId === participantId);
   const myFirstName = me?.displayName.trim().split(/\s+/)[0] || null;
   // Oldest-first (useSessionParticipants's own convention, see
   // ParticipantsRow's comment) — this diner's own position in that order is
@@ -259,12 +348,82 @@ export default function BillSummaryScreen() {
   // payment) recomputes all of this itself from order_items and never
   // trusts these client-side numbers; they're preview-only.
   const [splitMode, setSplitMode] = useState<'even' | 'full'>('even');
-  const combinedSubtotal =
-    myAccountMembers.length > 0
-      ? items.filter((i) => combinedGroupParticipantIds.includes(i.participantId)).reduce((sum, i) => sum + i.unitPrice * i.quantity, 0)
-      : subtotal;
-  const myShareOfCombined = myAccountMembers.length > 0 ? combinedSubtotal / combinedGroupParticipantIds.length : subtotal;
-  const amountIOwe = myAccountMembers.length === 0 ? subtotal : splitMode === 'even' ? myShareOfCombined : combinedSubtotal;
+  const combinedSubtotal = hasGroup
+    ? items.filter((i) => combinedGroupParticipantIds.includes(i.participantId)).reduce((sum, i) => sum + i.unitPrice * i.quantity, 0)
+    : subtotal;
+  const myShareOfCombined = hasGroup ? combinedSubtotal / combinedGroupParticipantIds.length : subtotal;
+  // Real request (2026-11-26, explicit user request): the combined line used
+  // to show just one lumped "הזמנה משותפת (X סועדים)" figure — itemized per
+  // member instead (each one's own name + their own order's subtotal), so a
+  // diner can see exactly who ordered what before the combined total below
+  // it. Scoped to combinedGroupParticipantIds minus the viewer's own id —
+  // their own order already has its own line above this, via `subtotal`.
+  const otherGroupMembers = combinedGroupParticipantIds
+    .filter((id) => id !== participantId)
+    .map((id) => ({
+      participantId: id,
+      displayName: participants.find((p) => p.participantId === id)?.displayName ?? '',
+      subtotal: items.filter((i) => i.participantId === id).reduce((sum, i) => sum + i.unitPrice * i.quantity, 0),
+    }));
+  // Real bug found live (2026-11-25): a dependent's own rendering here never
+  // actually read the owner's LIVE account_split_mode at all — it just
+  // assumed 'even', since that's the only way AccountScreen.tsx lets a
+  // dependent reach this screen in the first place. The owner can flip to
+  // 'full' AFTER a dependent already has this screen open (their own
+  // splitMode toggle right below), so a dependent's effective mode has to
+  // track the owner's synced field live, not a one-time gate check made on
+  // a different screen before this one ever mounted.
+  const ownerParticipant = participants.find((p) => p.participantId === groupAnchorId);
+  const effectiveSplitMode: 'even' | 'full' = isDependent ? (ownerParticipant?.accountSplitMode ?? 'even') : splitMode;
+  // Once the owner is covering the whole combined bill, this dependent owes
+  // nothing — amountIOwe below goes to 0 — and the rest of this screen's
+  // own pay flow (tip choice, payment method, "בצעו תשלום") no longer
+  // applies to them; replaced further down by a single "סיום ביקור"
+  // notice + button, mirroring AccountScreen.tsx's own hasNothingToPay flow
+  // (same leave-session call, same confirm→reason→done modals).
+  const ownerCoversInFull = isDependent && effectiveSplitMode === 'full';
+  const amountIOwe = !hasGroup ? subtotal : ownerCoversInFull ? 0 : isDependent ? myShareOfCombined : splitMode === 'even' ? myShareOfCombined : combinedSubtotal;
+
+  // Real feature (2026-11-25, explicit user request): the owner's own split-
+  // mode choice used to be purely local, invisible state — nothing told a
+  // dependent's own AccountScreen whether paying was blocked (owner chose
+  // 'full') or fine (owner chose 'even'). Synced live via
+  // set_account_split_mode whenever the OWNER (never a dependent — they
+  // don't make this choice) changes it, so every other participant's own
+  // read of the owner's row (session_participant_profiles) reflects it
+  // within one realtime round-trip.
+  useEffect(() => {
+    if (isDependent || !hasGroup || !sessionId) return;
+    // Temporary diagnostic (2026-11-26, live test showed the dependent's
+    // side never reflecting 'full' — same "don't trust a silent
+    // fire-and-forget RPC call" lesson as the expiry-sweep debugging
+    // earlier this session): void swallowed any error from this call with
+    // zero visibility. Remove once the live sync is confirmed working.
+    void supabase.rpc('set_account_split_mode', { p_session_id: sessionId, p_split_mode: splitMode }).then(({ error }) => {
+      if (error) console.error('[set-account-split-mode] failed', error);
+      else console.log('[set-account-split-mode] ok', splitMode);
+    });
+  }, [splitMode, hasGroup, isDependent, sessionId]);
+
+  // Resets the synced choice back to 'even' (the permissive default) if the
+  // owner navigates away without completing payment — otherwise a dependent
+  // could stay incorrectly blocked indefinitely after the owner merely
+  // looked at "תשלום מלא עליי" and left. Refs, not the effect's own
+  // dependency array, carry the latest values into the unmount-only cleanup
+  // below so it reflects reality at the moment of leaving, not whatever was
+  // current when this effect first ran.
+  const splitModeResetRef = useRef({ sessionId, shouldReset: false });
+  useEffect(() => {
+    splitModeResetRef.current = { sessionId, shouldReset: !isDependent && hasGroup };
+  });
+  useEffect(() => {
+    return () => {
+      const { sessionId: sid, shouldReset } = splitModeResetRef.current;
+      if (shouldReset && sid) {
+        void supabase.rpc('set_account_split_mode', { p_session_id: sid, p_split_mode: 'even' });
+      }
+    };
+  }, []);
 
   // Tip redesign (2026-11-10, explicit user decision — replaces the
   // 2026-11-09 restaurant-configured policy entirely): no more per-
@@ -288,11 +447,18 @@ export default function BillSummaryScreen() {
   // 130), and the restaurant's own tip records only ever reflected one
   // diner's personal slice, never the pair's real combined total. Fixed by
   // making the BASE itself an explicit choice (user request) rather than
-  // silently always picking one or the other — tipBase only matters once a
-  // friend is actually on this account; see tipBaseAmount below, which
-  // collapses back to plain `subtotal` either way for a solo diner.
+  // silently always picking one or the other.
+  // Narrowed the same day (second user report): this choice is only
+  // meaningful while the active payer is covering the FULL combined bill —
+  // under the default 'even' split, each member only ever pays their own
+  // even share, so the tip is always computed from THAT diner's own
+  // personal subtotal and the choice isn't shown at all. Never true for a
+  // dependent — they never pay "full for everyone" themselves (see
+  // ownerCoversInFull's own comment above, where they instead get an
+  // end-visit flow with no tip at all).
   const [tipBase, setTipBase] = useState<'personal' | 'combined'>('personal');
-  const tipBaseAmount = myAccountMembers.length > 0 && tipBase === 'combined' ? combinedSubtotal : subtotal;
+  const canChooseTipBase = !isDependent && hasGroup && splitMode === 'full';
+  const tipBaseAmount = canChooseTipBase && tipBase === 'combined' ? combinedSubtotal : subtotal;
   // Free-amount floor (2026-11-10, explicit request): a diner who wants to
   // name their own amount still has to mean it as a real tip, not a token
   // few agorot — 5% of the chosen tip base, the same floor the percent chips
@@ -344,6 +510,37 @@ export default function BillSummaryScreen() {
   const [closing, setClosing] = useState(false);
   const [closeFailedMessage, setCloseFailedMessage] = useState<string | null>(null);
   const [closeDoneOpen, setCloseDoneOpen] = useState(false);
+
+  // Real bug found live (2026-11-26, third report): a dependent whose group
+  // owner is covering the whole bill ("תשלום מלא עליי") must be able to
+  // undo that and go back to paying their OWN share independently — not
+  // end their visit (the earlier "סיימו ביקור" version of this was the
+  // wrong action entirely, per explicit user correction). Calls the SAME
+  // respond-to-personal-account-link endpoint AccountScreen.tsx's own
+  // billedToInfoOpen modal already uses for this (its "decline" action
+  // already handles clearing an ALREADY-APPROVED link, not just a pending
+  // request — see that function's own comment) — this is just a second,
+  // narrower entry point to the same real capability, reachable from this
+  // exact screen instead of only from AccountScreen.tsx. Only ever shown
+  // while ownerCoversInFull (see that const's own comment) — ends there,
+  // never mixed with myAccountMembers/handleRemoveAccountMember above,
+  // which is the OWNER's own, unrelated membership management.
+  const [cancellingBillingLink, setCancellingBillingLink] = useState(false);
+  const [cancelBillingLinkErrorMessage, setCancelBillingLinkErrorMessage] = useState<string | null>(null);
+
+  async function handleCancelBillingLink() {
+    if (!sessionId || cancellingBillingLink) return;
+    setCancellingBillingLink(true);
+    const { error } = await supabase.functions.invoke('respond-to-personal-account-link', {
+      body: { session_id: sessionId, action: 'decline' },
+    });
+    setCancellingBillingLink(false);
+    if (error) {
+      setCancelBillingLinkErrorMessage(t('billingLinkCancelFailedMessage'));
+      return;
+    }
+    void refreshParticipants();
+  }
 
   const { calling: cashCalling, called: cashCalled, error: cashError, handlePress: triggerCashWaiterCall, dismissCalled: dismissCashCalled, dismissError: dismissCashError } = useCallWaiter();
 
@@ -455,15 +652,31 @@ export default function BillSummaryScreen() {
   const tipPercentOptions = [0, 5, 10, 15, 20, 25];
 
   return (
+    <Modal visible transparent statusBarTranslucent navigationBarTranslucent animationType="slide" onRequestClose={dismiss}>
     <View className="flex-1" style={{ backgroundColor: colors.background }}>
       <AppHeader
         right={
           <>
-            <HeaderBackButton onPress={() => goBackOrHome(router)} />
+            <HeaderBackButton onPress={dismiss} />
             <FeedbookWordmark size={24} />
           </>
         }
-        left={<HeaderMenu />}
+        left={
+          <>
+            {/* Envelope icon (2026-11-29, explicit user request) — same
+                HeaderMailIcon OrderingHeader.tsx already uses, added here so
+                the billing_link_cancelled notice (link-personal-account-
+                members/respond-to-personal-account-link's own cancellation
+                notifications) has somewhere to actually surface on this
+                screen; this screen had no mail icon at all before. Ordered
+                before HeaderMenu, same convention as OrderingHeader's own
+                left cluster (that file's own comment: closer-to-center item
+                listed first, "⋮" always last/outermost) — reads as mail
+                sitting physically to the right of "⋮", exactly as asked. */}
+            <HeaderMailIcon />
+            <HeaderMenu />
+          </>
+        }
       />
 
       {/* Real bug (2026-11-10, user report, on a real Android device): the
@@ -521,6 +734,12 @@ export default function BillSummaryScreen() {
             feature's own logic — same small light-blue circle +
             information-outline icon convention as AccountScreen.tsx's own
             info button (which explains the account-strip terms instead). */}
+        {/* Real bug found live (2026-11-25): membership management (add/
+            remove a friend) is the account OWNER's call alone — a dependent
+            who reached this screen to pay their own share must not see it
+            at all, hence hidden entirely for isDependent rather than just
+            disabled. */}
+        {!isDependent && (
         <View className="mt-4 items-center" style={{ flexDirection: rowDirection, gap: 8 }}>
           <Text className="text-lg font-bold" style={{ color: colors.ink, textAlign: physicalReadingStart(isRTL) }}>
             {t('billSummaryAddFriendCaption')}
@@ -534,6 +753,7 @@ export default function BillSummaryScreen() {
             <Ionicons name="information-outline" size={14} color="#FFFFFF" />
           </Pressable>
         </View>
+        )}
 
         {/* ParticipantsRow renders its own edge-to-edge white strip with a
             border-bottom spanning the full screen width (see its own
@@ -551,13 +771,26 @@ export default function BillSummaryScreen() {
             removableParticipantIds/onRemoveParticipant (2026-11-15, explicit
             request) — an X badge on each added friend's own avatar, same
             styling as add-participants.tsx's own deselect badge; never
-            includes participantId itself, so my own avatar never shows it. */}
+            includes participantId itself, so my own avatar never shows it.
+            Real extension (2026-11-29, explicit user request, corrected same
+            day — see handleRemoveParticipantFromCarousel's own comment): a
+            dependent gets this SAME X badge on the OWNER's avatar (groupAnchorId),
+            not their own — consistent with "the X always sits on the other
+            party", the same rule the owner's side already follows — wired to
+            handleCancelBillingLink rather than handleRemoveAccountMember,
+            which stays the owner-only membership action it always was. Not
+            conditioned on ownerCoversInFull/even-split: handleCancelBillingLink
+            already handles cancelling either kind of active link, so this X
+            works the same regardless of which mode the owner currently has
+            selected, exactly like the owner's own X isn't split-mode-gated
+            either. */}
         <View style={{ marginHorizontal: -16, marginTop: 8 }}>
           <ParticipantsRow
-            participants={participants.filter((p) => combinedGroupParticipantIds.includes(p.participantId))}
+            participants={combinedGroupParticipantsOrdered}
             onAddPress={openFriendPicker}
-            removableParticipantIds={new Set(myAccountMembers.map((m) => m.participantId))}
-            onRemoveParticipant={handleRemoveAccountMember}
+            removableParticipantIds={isDependent ? new Set(groupAnchorId ? [groupAnchorId] : []) : new Set(myAccountMembers.map((m) => m.participantId))}
+            onRemoveParticipant={handleRemoveParticipantFromCarousel}
+            hideAddButton={isDependent}
           />
         </View>
 
@@ -571,34 +804,66 @@ export default function BillSummaryScreen() {
                   below it (2026-11-15, explicit request: is "1" also a
                   diner count?). "ההזמנה האישית שלך" says plainly that this
                   one line is just the viewer's own order. */}
-              {myAccountMembers.length > 0 ? t('billSummaryMyOwnOrderLabel') : t('billSummaryDinerLineLabel').replace('{n}', String(dinerNumber))}
+              {hasGroup ? t('billSummaryMyOwnOrderLabel') : t('billSummaryDinerLineLabel').replace('{n}', String(dinerNumber))}
             </Text>
             <Text className="text-base font-semibold" style={{ color: colors.ink }}>
               ₪{formatPrice(subtotal)}
             </Text>
           </View>
+          {/* Per-member breakdown (2026-11-26, explicit user request) — one
+              line per OTHER group member (name + their own order's
+              subtotal), directly under the viewer's own line above, so it
+              reads as one itemized list before the combined total — not a
+              single lumped "X סועדים" figure with no way to see who ordered
+              what. */}
+          {otherGroupMembers.map((member) => (
+            <View key={member.participantId} className="items-center justify-between py-3.5" style={{ flexDirection: rowDirection }}>
+              <Text className="text-base" style={{ color: colors.ink, textAlign: physicalReadingStart(isRTL) }}>
+                {t('billSummaryMemberOrderLabel').replace('{name}', member.displayName)}
+              </Text>
+              <Text className="text-base font-semibold" style={{ color: colors.ink }}>
+                ₪{formatPrice(member.subtotal)}
+              </Text>
+            </View>
+          ))}
+          {/* Separator before the combined total (2026-11-26, explicit user
+              request) — marks where the itemized per-diner list ends and the
+              combined figure begins, same hairline convention as every other
+              divider in this app (colors.border). */}
+          {hasGroup && <View className="h-px" style={{ backgroundColor: colors.border }} />}
           {/* Combined-group lines (2026-11-15, real feature) — only once a
               friend has actually been added. "Your share" only applies in
               even-split mode; in full-payment mode amountIOwe already equals
               combinedSubtotal, so showing both would just repeat the same
-              number twice. */}
-          {myAccountMembers.length > 0 && (
+              number twice. Bolded (2026-11-26, explicit user request) — it's
+              the sum closing out the itemized per-diner list above it, so it
+              should read heavier than those regular-weight lines. */}
+          {hasGroup && (
             <View className="items-center justify-between py-3.5" style={{ flexDirection: rowDirection }}>
-              <Text className="text-base" style={{ color: colors.ink }}>
+              <Text className="text-base font-bold" style={{ color: colors.ink }}>
                 {t('billSummaryGroupOrderLabel').replace('{n}', String(combinedGroupParticipantIds.length))}
               </Text>
-              <Text className="text-base font-semibold" style={{ color: colors.ink }}>
+              <Text className="text-lg font-bold" style={{ color: colors.ink }}>
                 ₪{formatPrice(combinedSubtotal)}
               </Text>
             </View>
           )}
-          {myAccountMembers.length > 0 && splitMode === 'even' && (
+          {/* "Your share" shows whenever this diner's own amount due is the
+              even share, not the combined total — always true for a
+              dependent (they never pay "full for everyone", see
+              amountIOwe's own comment), same as the owner's own even-split
+              choice. */}
+          {/* Value is amountIOwe, not myShareOfCombined (2026-11-25, second
+              user report) — identical to myShareOfCombined in every case
+              below EXCEPT ownerCoversInFull, where this diner's own real
+              share is 0 (the owner is covering it), not their even slice. */}
+          {hasGroup && (isDependent || splitMode === 'even') && (
             <View className="items-center justify-between py-3.5" style={{ flexDirection: rowDirection }}>
               <Text className="text-base" style={{ color: colors.ink }}>
                 {t('billSummaryYourShareLabel')}
               </Text>
               <Text className="text-base font-semibold" style={{ color: colors.ink }}>
-                ₪{formatPrice(myShareOfCombined)}
+                ₪{formatPrice(amountIOwe)}
               </Text>
             </View>
           )}
@@ -640,7 +905,12 @@ export default function BillSummaryScreen() {
             "אופן התשלום" card itself is gone, just the two buttons), same
             visual language as the tip card's own percent chips: selected =
             filled royalBlue, unselected = white with a border. */}
-        {myAccountMembers.length > 0 && (
+        {/* Owner-only (2026-11-25, see groupAnchorId's own comment) — a
+            dependent never chooses full-vs-even; they always pay their own
+            even share, and only ever reach this screen when the owner's own
+            live choice already is 'even' (AccountScreen.tsx blocks them
+            entirely otherwise). */}
+        {!isDependent && hasGroup && (
           <View className="mt-4" style={{ flexDirection: rowDirection, gap: 8 }}>
             <Pressable
               onPress={() => setSplitMode('even')}
@@ -663,6 +933,13 @@ export default function BillSummaryScreen() {
           </View>
         )}
 
+        {/* Tip card + payment-preference card below (2026-11-25, second user
+            report): both hidden entirely once ownerCoversInFull — there is
+            nothing for this dependent to tip or choose a payment method
+            for anymore; the pay-button section further down replaces them
+            with a single end-visit notice + button instead. */}
+        {!ownerCoversInFull && (
+        <>
         {/* Tip — its own card, redesigned 2026-11-10 (explicit user
             decision, replacing the 2026-11-09 restaurant-policy version):
             no more on/off switch — the card is always offered, and the
@@ -714,7 +991,7 @@ export default function BillSummaryScreen() {
               choose between (myAccountMembers.length > 0), same visual
               language as the split-mode buttons above (selected = filled
               royalBlue). */}
-          {myAccountMembers.length > 0 && (
+          {canChooseTipBase && (
             <View className="mt-3">
               <Text className="mb-1.5 text-xs font-semibold" style={{ color: colors.textMuted, textAlign: physicalReadingStart(isRTL) }}>
                 {t('billSummaryTipBaseLabel')}
@@ -888,6 +1165,8 @@ export default function BillSummaryScreen() {
             </Text>
           </Pressable>
         </View>
+        </>
+        )}
 
         {/* Pay button (2026-11-10, moved in here from a separate fixed bar
             below the scroll area — see KeyboardAwareScrollView's own
@@ -895,6 +1174,42 @@ export default function BillSummaryScreen() {
             insets.bottom already folded into the outer contentContainerStyle's
             own paddingBottom instead of repeated here. */}
         <View className="mt-4">
+          {/* Real bug found live (2026-11-25, second report): a dependent
+              whose group owner picked "תשלום מלא עליי" used to still see
+              the regular tip-required hint and an ACTIVE "בצעו תשלום"
+              button for a bill that's no longer theirs to pay — the owner
+              can flip to 'full' live, AFTER this diner already has this
+              screen open (see effectiveSplitMode's own comment above), so
+              this has to branch on that live state, not on what
+              AccountScreen.tsx checked before this screen ever mounted.
+              Real correction (2026-11-26, third report): the action here is
+              "cancel the link and pay my own share" (handleCancelBillingLink,
+              see its own comment above), not "end visit" — an earlier
+              version of this wrongly used leave-session/EndVisitReasonModal
+              for this exact state, since removed. */}
+          {ownerCoversInFull ? (
+            <>
+              <View className="mb-3 items-center rounded-xl border px-3 py-2.5" style={{ backgroundColor: '#EAF6FD', borderColor: '#BAE6FD' }}>
+                <View className="w-full items-start" style={{ flexDirection: rowDirection, gap: 6 }}>
+                  <Ionicons name="alert-circle" size={18} color="#38BDF8" style={{ marginTop: 1 }} />
+                  <Text className="flex-1 text-xs leading-4" style={{ color: '#1B2430', textAlign: physicalReadingStart(isRTL) }}>
+                    {t('billSummaryOwnerCoversInFullMessage').replace('{name}', ownerParticipant?.displayName ?? '')}
+                  </Text>
+                </View>
+              </View>
+              <Pressable
+                onPress={() => void handleCancelBillingLink()}
+                disabled={cancellingBillingLink}
+                className="items-center justify-center rounded-xl border"
+                style={{ borderColor: colors.danger, minHeight: 48, opacity: cancellingBillingLink ? 0.6 : 1 }}
+              >
+                <Text className="text-lg font-semibold" style={{ color: colors.danger }}>
+                  {t('billingLinkCancelButton')}
+                </Text>
+              </Pressable>
+            </>
+          ) : (
+            <>
           {/* Required-choice hint (2026-11-10, explicit request): the button
               below stays disabled until the diner has picked a tip chip or a
               valid free amount — no default is ever pre-selected for them,
@@ -953,10 +1268,34 @@ export default function BillSummaryScreen() {
           >
             <Text className="text-lg font-semibold text-white">{t('billSummaryPayButton')}</Text>
           </Pressable>
+          {/* Even-split dependent self-cancel (2026-11-29, explicit user
+              request): the approving side can also change their mind under
+              even-split, not just under ownerCoversInFull — reuses the same
+              handleCancelBillingLink/billingLinkCancelButton as that branch
+              above. isDependent alone is enough to gate this: a dependent
+              reaching this ELSE branch (not the ownerCoversInFull one above)
+              is, by definition, in even mode (see ownerCoversInFull's own
+              comment). De-emphasized vs. the primary pay button above — this
+              is a secondary, optional action here, unlike in the
+              ownerCoversInFull branch where it's the only action. */}
+          {isDependent && (
+            <Pressable
+              onPress={() => void handleCancelBillingLink()}
+              disabled={cancellingBillingLink}
+              className="mt-2.5 items-center justify-center"
+              style={{ opacity: cancellingBillingLink ? 0.6 : 1 }}
+            >
+              <Text className="text-sm font-semibold" style={{ color: colors.danger }}>
+                {t('billingLinkCancelButton')}
+              </Text>
+            </Pressable>
+          )}
+            </>
+          )}
         </View>
       </KeyboardAwareScrollView>
 
-      <Modal visible={closeDoneOpen} transparent animationType="fade" onRequestClose={handleCloseDone}>
+      <Modal visible={closeDoneOpen} transparent statusBarTranslucent navigationBarTranslucent animationType="fade" onRequestClose={handleCloseDone}>
         <View className="flex-1 items-center justify-center bg-black/40 px-6">
           <View className="w-full max-w-sm items-center rounded-2xl bg-white p-5">
             <View className="mb-3 h-12 w-12 items-center justify-center rounded-full" style={{ backgroundColor: colors.successSoft }}>
@@ -987,6 +1326,21 @@ export default function BillSummaryScreen() {
         onDismiss={() => setCloseFailedMessage(null)}
       />
 
+      {/* Cancel-the-link flow for ownerCoversInFull (2026-11-26, third user
+          report) — handleCancelBillingLink's own call succeeds or fails
+          silently into a live re-render (participants refresh is what
+          actually takes this diner out of ownerCoversInFull), so the only
+          modal needed here is the failure case; same copy as
+          AccountScreen.tsx's own billedToInfoOpen cancel button for the
+          exact same underlying action. */}
+      <ErrorModal
+        visible={cancelBillingLinkErrorMessage !== null}
+        title={t('billingLinkCancelFailedTitle')}
+        message={cancelBillingLinkErrorMessage ?? ''}
+        dismissLabel={t('gotIt')}
+        onDismiss={() => setCancelBillingLinkErrorMessage(null)}
+      />
+
       {/* "הוספת חבר לחשבון האישי" (2026-11-15, real feature, replaces the
           carousel's own default "invite a new diner" behavior on this
           screen specifically — see ParticipantsRow's own onAddPress
@@ -995,7 +1349,7 @@ export default function BillSummaryScreen() {
           this picker after adding someone had no way to undo it) —
           unchecking one removes them, see handleConfirmFriendPicker's own
           comment for how that's sent. */}
-      <Modal visible={friendPickerOpen} transparent animationType="fade" onRequestClose={() => setFriendPickerOpen(false)}>
+      <Modal visible={friendPickerOpen} transparent statusBarTranslucent navigationBarTranslucent animationType="fade" onRequestClose={() => setFriendPickerOpen(false)}>
         <View className="flex-1 items-center justify-center bg-black/40 px-6">
           <View className="w-full max-w-sm rounded-2xl bg-white p-5">
             <Text className="mb-1 text-lg font-bold text-[#1B2430]" style={{ textAlign: physicalReadingStart(isRTL) }}>
@@ -1104,7 +1458,7 @@ export default function BillSummaryScreen() {
           request) — same modal shape as AccountScreen.tsx's own info modal
           (title + explanation + a single close button), just one topic
           instead of that one's four. */}
-      <Modal visible={addFriendInfoOpen} transparent animationType="fade" onRequestClose={() => setAddFriendInfoOpen(false)}>
+      <Modal visible={addFriendInfoOpen} transparent statusBarTranslucent navigationBarTranslucent animationType="fade" onRequestClose={() => setAddFriendInfoOpen(false)}>
         <View className="flex-1 items-center justify-center bg-black/40 px-6">
           <View className="w-full max-w-sm rounded-2xl bg-white p-5">
             <Text className="mb-2 text-lg font-bold text-[#1B2430]" style={{ textAlign: physicalReadingStart(isRTL) }}>
@@ -1130,11 +1484,20 @@ export default function BillSummaryScreen() {
         error={cashError}
         onDismissCalled={() => {
           dismissCashCalled();
-          goBackOrHome(router);
+          dismiss();
         }}
         onDismissError={dismissCashError}
         t={t}
       />
     </View>
+    </Modal>
   );
+}
+
+// Thin route fallback (see BillSummaryModal's own comment above) — only
+// reached if this screen is somehow opened as a real route (an OS process
+// resume landing directly here with no stack behind it); the normal path
+// from AccountScreen.tsx renders BillSummaryModal directly, never this.
+export default function BillSummaryScreen() {
+  return <BillSummaryModal />;
 }
