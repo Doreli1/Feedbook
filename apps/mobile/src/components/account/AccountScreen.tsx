@@ -596,23 +596,38 @@ export function AccountScreen({ onRequestBillSummary }: { onRequestBillSummary: 
   const billedToParticipantId = me?.billedToParticipantId ?? null;
   const billedToPayer = billedToParticipantId ? (participants.find((p) => p.participantId === billedToParticipantId) ?? null) : null;
   const billedToSomeoneInFullMode = billedToParticipantId !== null && billedToPayer?.accountSplitMode === 'full';
-  const [billedToInfoOpen, setBilledToInfoOpen] = useState(false);
-  const [cancellingBillingLink, setCancellingBillingLink] = useState(false);
-  const [cancelBillingLinkErrorMessage, setCancelBillingLinkErrorMessage] = useState<string | null>(null);
 
-  async function handleCancelBillingLink() {
-    if (!sessionId || cancellingBillingLink) return;
-    setCancellingBillingLink(true);
-    const { error } = await supabase.functions.invoke('respond-to-personal-account-link', {
-      body: { session_id: sessionId, action: 'decline' },
-    });
-    setCancellingBillingLink(false);
-    if (error) {
-      setCancelBillingLinkErrorMessage(t('billingLinkCancelFailedMessage'));
-      return;
-    }
-    setBilledToInfoOpen(false);
-  }
+  // Real feature (2026-11-30, explicit user request/usability finding): the
+  // bottom button's own badge used to show `total` — on the "חשבון כללי" tab
+  // that's literally everyone's combined order at the WHOLE table (a much
+  // bigger number than this diner's own payment), and random-user testing
+  // found diners read it as "this is what I'm about to pay" the moment it
+  // sat on top of the pay/close-account button. Mirrors bill-summary.tsx's
+  // exact formulas (see its own groupAnchorId/combinedSubtotal/
+  // effectiveSplitMode comments) so the two screens never show two
+  // different "what you'll actually pay" numbers for the same diner —
+  // groupAnchorId is the account OWNER either way (this diner's own
+  // billedToParticipantId when they're a dependent, or just themselves),
+  // and effectiveSplitMode reads whichever side's own synced
+  // account_split_mode actually applies (billedToPayer's for a dependent,
+  // this diner's own for an owner/solo diner).
+  const groupAnchorId = billedToParticipantId ?? participantId;
+  const billingGroupMembers = participants.filter((p) => p.billedToParticipantId === groupAnchorId && p.leftAt === null);
+  const hasBillingGroup = billingGroupMembers.length > 0;
+  const combinedGroupParticipantIds = [groupAnchorId, ...billingGroupMembers.map((m) => m.participantId)];
+  const combinedGroupSubtotal = hasBillingGroup
+    ? items.filter((i) => combinedGroupParticipantIds.includes(i.participantId)).reduce((sum, i) => sum + i.unitPrice * i.quantity, 0)
+    : personalTotal;
+  const myShareOfCombined = hasBillingGroup ? combinedGroupSubtotal / combinedGroupParticipantIds.length : personalTotal;
+  const effectiveSplitMode: 'even' | 'full' = billedToParticipantId ? (billedToPayer?.accountSplitMode ?? 'even') : (me?.accountSplitMode ?? 'even');
+  // What this diner will actually pay once they tap the button below, shown
+  // identically on BOTH tabs (2026-11-30, explicit user request) — their own
+  // even-split share once a billing group exists under 'even' mode, or just
+  // their own order otherwise. An owner who picked 'full' (not this fix's
+  // scope — ownerCoversInFull/billedToSomeoneInFullMode above already hides
+  // this entirely for a dependent) still falls back to personalTotal here,
+  // same as before this change.
+  const myPayableAmount = hasBillingGroup && effectiveSplitMode === 'even' ? myShareOfCombined : personalTotal;
 
   // "End visit without an order" flow (2026-10-19, user request): confirm
   // → pick a reason → personalized success — see leave-session Edge
@@ -736,9 +751,42 @@ export function AccountScreen({ onRequestBillSummary }: { onRequestBillSummary: 
             request: moved into the button below instead, as a white
             counter-style badge) — this row is now only the call-waiter
             trigger, so it's skipped entirely at the bar, where that trigger
-            never renders either. */}
+            never renders either.
+            Real feature (2026-11-30, explicit user request): on the "חשבון
+            כללי" tab specifically, the whole table's own combined total
+            (extracted off the button below — see myPayableAmount's own
+            comment) reappears here instead, mirrored on the opposite side
+            of this same row from the call-waiter trigger — a genuinely
+            symmetric line, not a new row of its own. justify-content
+            switches to 'space-between' only once there are really two
+            things to split across the row; on "חשבון אישי" it stays
+            'flex-end' so the trigger sits exactly where it always has. */}
         {!isBarTable && (
-          <View className="items-center justify-end" style={{ flexDirection: rowDirection }}>
+          <View
+            className="items-center"
+            style={{ flexDirection: rowDirection, justifyContent: subTab === 'general' ? 'space-between' : 'flex-end' }}
+          >
+            {subTab === 'general' && (
+              // Emphasized (2026-11-30, explicit user request, follow-up) —
+              // the label bumped to font-semibold and the amount itself
+              // bumped to text-lg + colors.royalBlue, the same "this is a
+              // real figure" weight/color the button's own badge number
+              // uses, so this line reads as a genuine total and not a
+              // throwaway caption next to the call-waiter trigger.
+              <View className="items-center" style={{ flexDirection: rowDirection, gap: 6 }}>
+                <Text className="text-sm font-semibold" style={{ color: colors.ink }}>
+                  {t('accountGeneralTotalLabel')}
+                </Text>
+                <View className="items-center" style={{ flexDirection: rowDirection, gap: 4 }}>
+                  <Text className="text-lg font-bold" style={{ color: colors.royalBlue }}>
+                    {formatAmount(total)}
+                  </Text>
+                  <Text className="text-lg font-bold" style={{ color: colors.royalBlue }}>
+                    ₪
+                  </Text>
+                </View>
+              </View>
+            )}
             <CallWaiterInlineTrigger />
           </View>
         )}
@@ -770,13 +818,17 @@ export function AccountScreen({ onRequestBillSummary }: { onRequestBillSummary: 
           // explicit user request): pushes the real bill-summary screen —
           // see that screen's own top comment — instead of a plain "coming
           // soon" modal, which used to render here unconditionally.
-          // Real consent flow (2026-11-17) — once billedToSomeoneInFullMode
-          // is true, this diner approved someone else paying everything for
-          // them; tapping the button now explains that instead of pushing
-          // them into a bill-summary flow that isn't theirs to pay anymore.
+          // Real consent flow (2026-11-17, widened 2026-11-30 per explicit
+          // user request) — once billedToSomeoneInFullMode is true, this
+          // diner approved someone else paying everything for them; tapping
+          // the button now opens bill-summary.tsx itself (same screen as the
+          // normal pay flow), which already has its own complete
+          // ownerCoversInFull notice + "cancel and pay myself" button for
+          // exactly this state — no need for a second, separate explanation
+          // modal here that duplicated a subset of it.
           onPress={() => {
             if (billedToSomeoneInFullMode) {
-              setBilledToInfoOpen(true);
+              onRequestBillSummary();
               return;
             }
             hasNothingToPay ? setEndVisitConfirmOpen(true) : onRequestBillSummary();
@@ -808,7 +860,14 @@ export function AccountScreen({ onRequestBillSummary }: { onRequestBillSummary: 
               text on the physical left — there's nothing for THIS diner to
               pay while someone else covers it in full, so the badge (and its
               overlap risk) is simply skipped in that state instead of
-              fighting the text for room. */}
+              fighting the text for room.
+              Value is myPayableAmount, not total (2026-11-30, explicit user
+              request/usability finding) — see that const's own comment: on
+              "חשבון כללי" this used to show the WHOLE TABLE's combined
+              order, which random-user testing showed diners misread as "the
+              amount I'm about to pay" the moment it sat on this exact
+              button. Same value now on both tabs, so pressing this button
+              never shows a bigger number than what it actually charges. */}
           {!billedToSomeoneInFullMode && (
           <View
             className="items-center justify-center rounded-full bg-white px-3"
@@ -822,13 +881,30 @@ export function AccountScreen({ onRequestBillSummary }: { onRequestBillSummary: 
                 reorder them wrong. Number first in source, ₪ second. */}
             <View className="items-center" style={{ flexDirection: rowDirection, gap: 4 }}>
               <Text className="text-base font-bold" style={{ color: colors.royalBlue }}>
-                {formatAmount(total)}
+                {formatAmount(myPayableAmount)}
               </Text>
               <Text className="text-base font-bold" style={{ color: colors.royalBlue }}>
                 ₪
               </Text>
             </View>
           </View>
+          )}
+          {/* Even-split signal (2026-11-30, explicit user request, replaces
+              an earlier text-notice attempt the user found visually off) —
+              a plain people glyph, no background, mirrored on the button's
+              OTHER physical side from the amount badge above (`right: 12`,
+              not `left` — hardcoded physical, same reasoning as that
+              badge's own comment on why start/end props aren't used here),
+              white like the button's own label text. Shown whenever
+              myPayableAmount reflects this diner's even share of a combined
+              account rather than their own raw order alone — same
+              condition as that const's own switch away from personalTotal
+              (which already excludes billedToSomeoneInFullMode, since that
+              requires 'full', not 'even'). */}
+          {hasBillingGroup && effectiveSplitMode === 'even' && (
+            <View style={{ position: 'absolute', right: 12, top: '50%', height: 24, marginTop: -12, justifyContent: 'center' }}>
+              <Ionicons name="people" size={22} color="#FFFFFF" />
+            </View>
           )}
         </Pressable>
       </View>
@@ -876,51 +952,6 @@ export function AccountScreen({ onRequestBillSummary }: { onRequestBillSummary: 
         message={endVisitErrorMessage ?? ''}
         dismissLabel={t('gotIt')}
         onDismiss={() => setEndVisitErrorMessage(null)}
-      />
-
-      {/* Real consent flow (2026-11-17, explicit request) — explains who's
-          paying for this diner's own account and offers a real way back to
-          paying independently, since the close-account button above no
-          longer does its normal job while this is active. */}
-      <Modal visible={billedToInfoOpen} transparent statusBarTranslucent navigationBarTranslucent animationType="fade" onRequestClose={() => setBilledToInfoOpen(false)}>
-        <View className="flex-1 items-center justify-center bg-black/40 px-6">
-          <View className="w-full max-w-sm items-center rounded-2xl bg-white p-5">
-            {billedToPayer?.photoUrl ? (
-              <Image source={{ uri: billedToPayer.photoUrl }} style={{ height: 56, width: 56, borderRadius: 28, marginBottom: 12 }} />
-            ) : (
-              <View className="mb-3 items-center justify-center rounded-full" style={{ height: 56, width: 56, backgroundColor: colors.royalBlue }}>
-                <Text className="text-lg font-bold text-white">{(billedToPayer?.displayName ?? '?').charAt(0)}</Text>
-              </View>
-            )}
-            <Text className="mb-2 text-center text-lg font-bold text-[#1B2430]">
-              {t('billingLinkInfoTitle').replace('{name}', billedToPayer?.displayName ?? '')}
-            </Text>
-            <Text className="mb-5 text-center text-sm leading-5 text-[#6E6A61]">
-              {t('billingLinkInfoMessage').replace('{name}', billedToPayer?.displayName ?? '').replace('{account}', personalAccountDisplay)}
-            </Text>
-            <Pressable
-              onPress={() => void handleCancelBillingLink()}
-              disabled={cancellingBillingLink}
-              className="w-full items-center rounded-lg border py-3"
-              style={{ borderColor: colors.danger, opacity: cancellingBillingLink ? 0.6 : 1 }}
-            >
-              <Text className="font-semibold" style={{ color: colors.danger }}>
-                {t('billingLinkCancelButton')}
-              </Text>
-            </Pressable>
-            <Pressable onPress={() => setBilledToInfoOpen(false)} className="mt-2 w-full items-center rounded-lg py-3" style={{ backgroundColor: colors.royalBlue }}>
-              <Text className="font-semibold text-white">{t('closeModal')}</Text>
-            </Pressable>
-          </View>
-        </View>
-      </Modal>
-
-      <ErrorModal
-        visible={cancelBillingLinkErrorMessage !== null}
-        title={t('billingLinkCancelFailedTitle')}
-        message={cancelBillingLinkErrorMessage ?? ''}
-        dismissLabel={t('gotIt')}
-        onDismiss={() => setCancelBillingLinkErrorMessage(null)}
       />
 
       <Modal visible={infoOpen} transparent statusBarTranslucent navigationBarTranslucent animationType="fade" onRequestClose={() => setInfoOpen(false)}>

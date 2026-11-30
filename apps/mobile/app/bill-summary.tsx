@@ -348,6 +348,27 @@ export function BillSummaryModal({ onClose }: { onClose?: () => void }) {
   // payment) recomputes all of this itself from order_items and never
   // trusts these client-side numbers; they're preview-only.
   const [splitMode, setSplitMode] = useState<'even' | 'full'>('even');
+  // Real bug found live (2026-11-30, user report): this screen unmounts and
+  // remounts every time it's closed and reopened (BillSummaryModal,
+  // conditionally rendered by OrderingScreen.tsx), so the hardcoded 'even'
+  // default above used to win again on every single re-open, discarding
+  // whatever the owner had genuinely chosen last time (now correctly
+  // persisted server-side — see the removed reset-on-unmount effect that
+  // used to undo this). 'even' is only the honest default the very first
+  // time a friend is added (set_account_split_mode's own column default,
+  // 20261125190000_account_split_mode_sync.sql) — on every later re-open,
+  // the real default is "whatever the owner picked last", read the exact
+  // same way a dependent's own effectiveSplitMode already reads it
+  // (me.accountSplitMode). Guarded to run only ONCE per mount, the moment
+  // the owner's own row actually loads — never again afterward, so it never
+  // fights the owner's own very next tap on the toggle below (which is what
+  // keeps accountSplitMode in sync going forward).
+  const splitModeInitializedRef = useRef(false);
+  useEffect(() => {
+    if (isDependent || splitModeInitializedRef.current || !me) return;
+    splitModeInitializedRef.current = true;
+    setSplitMode(me.accountSplitMode === 'full' ? 'full' : 'even');
+  }, [isDependent, me]);
   const combinedSubtotal = hasGroup
     ? items.filter((i) => combinedGroupParticipantIds.includes(i.participantId)).reduce((sum, i) => sum + i.unitPrice * i.quantity, 0)
     : subtotal;
@@ -394,36 +415,29 @@ export function BillSummaryModal({ onClose }: { onClose?: () => void }) {
   // within one realtime round-trip.
   useEffect(() => {
     if (isDependent || !hasGroup || !sessionId) return;
-    // Temporary diagnostic (2026-11-26, live test showed the dependent's
-    // side never reflecting 'full' — same "don't trust a silent
-    // fire-and-forget RPC call" lesson as the expiry-sweep debugging
-    // earlier this session): void swallowed any error from this call with
-    // zero visibility. Remove once the live sync is confirmed working.
     void supabase.rpc('set_account_split_mode', { p_session_id: sessionId, p_split_mode: splitMode }).then(({ error }) => {
-      if (error) console.error('[set-account-split-mode] failed', error);
-      else console.log('[set-account-split-mode] ok', splitMode);
+      if (error) console.error('set_account_split_mode failed', error);
     });
   }, [splitMode, hasGroup, isDependent, sessionId]);
 
-  // Resets the synced choice back to 'even' (the permissive default) if the
-  // owner navigates away without completing payment — otherwise a dependent
-  // could stay incorrectly blocked indefinitely after the owner merely
-  // looked at "תשלום מלא עליי" and left. Refs, not the effect's own
-  // dependency array, carry the latest values into the unmount-only cleanup
-  // below so it reflects reality at the moment of leaving, not whatever was
-  // current when this effect first ran.
-  const splitModeResetRef = useRef({ sessionId, shouldReset: false });
-  useEffect(() => {
-    splitModeResetRef.current = { sessionId, shouldReset: !isDependent && hasGroup };
-  });
-  useEffect(() => {
-    return () => {
-      const { sessionId: sid, shouldReset } = splitModeResetRef.current;
-      if (shouldReset && sid) {
-        void supabase.rpc('set_account_split_mode', { p_session_id: sid, p_split_mode: 'even' });
-      }
-    };
-  }, []);
+  // Real bug found live (2026-11-30, user report — same symptom a 2026-11-26
+  // diagnostic console.log, removed below, was left in place to chase):
+  // this used to also reset the synced choice back to 'even' the instant
+  // this screen unmounted for ANY reason, unconditionally, whenever the
+  // owner wasn't a dependent and had a group — including the owner
+  // genuinely picking "תשלום מלא עליי" and then just closing this screen to
+  // check something on AccountScreen.tsx before coming back to actually
+  // pay. That wiped the choice before a dependent's own live-synced read of
+  // it (AccountScreen.tsx's own effectiveSplitMode/billedToSomeoneInFullMode)
+  // could ever show anything — "nothing changes on the approving side" even
+  // though the owner genuinely chose 'full'. The original worry this
+  // guarded against (a dependent stuck blocked forever if the owner merely
+  // glanced at 'full' and abandoned) is now already covered by a BETTER,
+  // more direct fix shipped the same day: the dependent's own self-service
+  // "cancel the link" button (handleCancelBillingLink, used by both
+  // ownerCoversInFull below and the X badge on the owner's avatar) — they
+  // are never actually stuck, with no need for this screen to silently
+  // second-guess a choice the owner never un-made themselves.
 
   // Tip redesign (2026-11-10, explicit user decision — replaces the
   // 2026-11-09 restaurant-configured policy entirely): no more per-

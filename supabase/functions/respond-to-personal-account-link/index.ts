@@ -113,6 +113,12 @@ Deno.serve(async (req) => {
 
   // decline
   if (caller.pending_billing_request_from) {
+    // Real feature (2026-11-30, explicit user request): the sender gets told
+    // the moment their request is declined — captured before the clearing
+    // update below, since caller.pending_billing_request_from is about to
+    // become null.
+    const requesterParticipantId = caller.pending_billing_request_from;
+
     const { error: declineError } = await admin
       .from("session_participants")
       .update({ pending_billing_request_from: null, pending_billing_request_at: null })
@@ -121,6 +127,41 @@ Deno.serve(async (req) => {
       console.error("respond-to-personal-account-link: decline (pending) failed", declineError);
       return errorResponse("INTERNAL_ERROR", "Failed to decline the request", 500);
     }
+
+    // Best-effort — the decline itself already succeeded above; a failure to
+    // notify the sender is logged, not surfaced as a failure to the diner
+    // who just correctly declined the request (same "don't fail an already-
+    // successful action over its own notification" rule this function's own
+    // active-link-cancel branch below follows). Reuses the existing
+    // billing_link_cancelled type (same mail-icon notice
+    // usePaymentNotifications.ts already serves) rather than adding a new
+    // one just for different wording — same "shared shape, custom text"
+    // precedent as link-personal-account-members's own removed-member
+    // notification.
+    const { data: requesterParticipant } = await admin
+      .from("session_participants")
+      .select("user_id")
+      .eq("id", requesterParticipantId)
+      .maybeSingle();
+    if (requesterParticipant?.user_id) {
+      const { data: callerProfile } = await admin
+        .from("user_profiles")
+        .select("display_name")
+        .eq("user_id", callerId)
+        .maybeSingle();
+      const callerName = (callerProfile?.display_name ?? "").trim() || "החבר שהזמנתם";
+      const { error: notifyError } = await admin.from("notifications").insert({
+        user_id: requesterParticipant.user_id,
+        type: "billing_link_cancelled",
+        title: `${callerName} סירב/ה להצטרף לחשבון המשותף`,
+        body: `${callerName} בחר/ה שלא להצטרף לחשבון המשותף שהצעתם. ההזמנה שלו/ה תמשיך להיות באחריותו/ה בלבד.`,
+        session_id: sessionId,
+      });
+      if (notifyError) {
+        console.error("respond-to-personal-account-link: decline notification insert failed", notifyError);
+      }
+    }
+
     return jsonResponse({ status: "declined" }, 200);
   }
   if (caller.billed_to_participant_id) {

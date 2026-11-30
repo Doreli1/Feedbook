@@ -433,6 +433,12 @@ const translations = {
     accountColumnTotalPrice: 'מחיר כללי',
     accountColumnMember: 'חבר חשבון',
     accountTotalLabel: 'סך עלות',
+    // Shown above "סגרו חשבון"/"בקשו חשבון", mirrored opposite the
+    // call-waiter trigger, only on "חשבון כללי" (2026-11-30, explicit user
+    // request) — the whole table's own combined total, extracted off the
+    // button itself so it never reads as "the amount I'm about to pay" (see
+    // AccountScreen.tsx's own myPayableAmount comment).
+    accountGeneralTotalLabel: 'סה"כ חשבון כללי',
     requestBillButton: 'סגרו חשבון',
     endVisitButton: 'סיימו ביקור',
     // Plain, unconditional line, no tooltip/bubble (2026-10-19, user
@@ -456,8 +462,6 @@ const translations = {
     // Real consent flow (2026-11-17, explicit request) — shown on the diner
     // being paid for's own account-management screen.
     billedToSomeoneElseButton: 'חבר משלם על החשבון שלכם',
-    billingLinkInfoTitle: '{name} משלם/ת על החשבון שלכם',
-    billingLinkInfoMessage: '{name} אישר/ה לשלם עבור החשבון האישי שלכם (מספר {account}). ברגע שהתשלום יבוצע, החשבון שלכם ייסגר בדיוק כאילו שילמתם בעצמכם.',
     billingLinkCancelButton: 'לבטל ולשלם בעצמי',
     billingLinkCancelFailedTitle: 'לא הצלחנו לבטל',
     billingLinkCancelFailedMessage: 'משהו השתבש בביטול ההסדר. נסו שוב בעוד רגע.',
@@ -975,6 +979,7 @@ const translations = {
     accountColumnTotalPrice: 'Total price',
     accountColumnMember: 'Account member',
     accountTotalLabel: 'Total',
+    accountGeneralTotalLabel: 'General account total',
     requestBillButton: 'Close the bill',
     endVisitButton: 'End visit',
     endVisitFreeTooltip: 'You can end your visit whenever it suits you.',
@@ -986,8 +991,6 @@ const translations = {
     addAccountMembersInstruction: "Choose which diners at the table you'd like to add to your account. This sends a request — it only takes effect once the diner approves it themselves.",
     addAccountMembersPendingLabel: 'Awaiting approval',
     billedToSomeoneElseButton: 'A friend is paying your account',
-    billingLinkInfoTitle: '{name} is paying your account',
-    billingLinkInfoMessage: '{name} agreed to pay for your personal account (number {account}). Once they pay, your account will close exactly as if you paid it yourself.',
     billingLinkCancelButton: "Cancel — I'll pay myself",
     billingLinkCancelFailedTitle: "We couldn't cancel this",
     billingLinkCancelFailedMessage: 'Something went wrong cancelling this. Please try again in a moment.',

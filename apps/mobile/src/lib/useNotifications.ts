@@ -69,7 +69,18 @@ export function useNotifications(userId: string | undefined, sessionId: string |
       // only, see this hook's own comment above — started showing it too.
       // Excluded explicitly rather than allow-listing every real type, so
       // a future order-event type still works here without another edit.
+      //
+      // Real bug found live (2026-11-30, user report): the exact same thing
+      // happened again for 'billing_link_cancelled' (link-personal-account-
+      // members/respond-to-personal-account-link, 20261129150000) — also
+      // inserted WITH a session_id, for the same "still findable after the
+      // session closes" reason usePaymentNotifications.ts's own comment
+      // gives, so it matched this bell's query too and showed up on BOTH
+      // the bell and the mail icon. bill-summary.tsx never showed the
+      // duplicate only because it doesn't render HeaderBellIcon at all, not
+      // because this query was actually scoped correctly.
       .neq('type', 'payment_completed')
+      .neq('type', 'billing_link_cancelled')
       .order('sent_at', { ascending: false })
       .limit(50)
       .returns<RawRow[]>();
