@@ -89,6 +89,20 @@ import { colors } from '../src/theme';
 // for the one case that still needs a real route — goBackOrHome's own
 // doc comment: an OS process resume landing directly on this screen with
 // no stack behind it.
+// Real feature (2026-12-02, explicit user request): every tip figure on this
+// screen is always a whole number — standard round-half-up (below .5 down,
+// .5-and-above up) — EXCEPT an exact half-shekel, which stays as-is (₪6.50
+// shows as ₪6.50, not rounded to ₪6 or ₪7, per explicit follow-up). Shared
+// by the chosen tipAmount itself and the minimum-tip-amount hints below, so
+// both always agree on the same rounded figure. The half-shekel check runs
+// off the amount rounded to the nearest AGORA first, not the raw float —
+// ordinary floating-point noise from a percent multiplication (0.1 + 0.2-
+// class imprecision) must never produce a false "exact half" match.
+function roundTipAmount(raw: number): number {
+  const cents = Math.round(raw * 100);
+  return cents % 100 === 50 ? cents / 100 : Math.round(raw);
+}
+
 export function BillSummaryModal({
   onClose,
   participants: participantsProp,
@@ -204,6 +218,26 @@ export function BillSummaryModal({
   // target's own row carries (set once, read from both sides), same
   // 1-minute window expire_stale_billing_requests enforces server-side.
   const pendingRequestCountdown = useCountdownSeconds(myPendingRequests[0]?.pendingBillingRequestAt ?? null, 60);
+  // Real gap found live (2026-12-02, explicit user request): myPendingRequests
+  // above is deliberately scoped to participantId — correct for the OWNER's
+  // own cancel-able notice below, but always empty for a DEPENDENT (they
+  // never send requests themselves), so hasPendingRequest never blocked a
+  // dependent's own payment while the OWNER was mid-way through adding yet
+  // ANOTHER friend to the group. That's a real fairness bug: an already-
+  // approved member could pay their even share of the CURRENT group right
+  // before a new member joins and the fair share changes out from under
+  // them. groupAnchorId-scoped instead of participantId, so this is the
+  // owner's own outgoing requests when the viewer IS the owner (identical to
+  // myPendingRequests in that case) and the OWNER's outgoing requests when
+  // the viewer is a dependent — blocks payment for every current member of
+  // the group, not just whoever happens to be mid-request themselves.
+  const ownerPendingRequests = participants.filter((p) => p.pendingBillingRequestFrom === groupAnchorId && p.leftAt === null);
+  const paymentBlockedByPendingRequest = ownerPendingRequests.length > 0;
+  // Dependent's own read-only countdown for the notice below — can't reuse
+  // pendingRequestCountdown (myPendingRequests-based, always empty for a
+  // dependent); a dependent never sees the sender's own cancel button either
+  // way, just this informational timer.
+  const ownerPendingRequestCountdown = useCountdownSeconds(ownerPendingRequests[0]?.pendingBillingRequestAt ?? null, 60);
   // The combined group this diner is actually paying for once at least one
   // friend has been added — just themself when myAccountMembers is empty
   // (the common/default case), so combinedSubtotal below collapses back to
@@ -491,6 +525,18 @@ export function BillSummaryModal({
   const [tipMode, setTipMode] = useState<'percent' | 'custom'>('percent');
   const [tipPercent, setTipPercent] = useState<number | null>(null);
   const [tipCustomAmount, setTipCustomAmount] = useState('');
+  // Real feature (2026-12-02, explicit user request): lets the diner declare
+  // the tip will be handed to the staff in cash at the table instead of
+  // riding along with the card charge below — common real-world practice
+  // ("charge the food, I'll leave cash for the team") this screen had no way
+  // to represent before. Self-declared only, never enforced — see
+  // 20261202120000_tip_payment_method.sql's own comment for why that's an
+  // honest limitation, not an oversight: there is no technical way to verify
+  // a diner actually leaves cash on a table. Only shown/meaningful once
+  // there's a real tip and the bill itself is being paid by card (paying
+  // the whole bill in cash already means the tip is handled in person
+  // regardless — see paymentMethod's own picker further down).
+  const [tipGivenInCash, setTipGivenInCash] = useState(false);
   const customTipAmount = Number(tipCustomAmount.replace(',', '.')) || 0;
   // Real bug found live (2026-11-25): every tip calculation below used to
   // read `subtotal` (this diner's OWN order only) unconditionally, even once
@@ -517,10 +563,22 @@ export function BillSummaryModal({
   // few agorot — 5% of the chosen tip base, the same floor the percent chips
   // themselves start from. Doesn't apply to the chips (0% is a real,
   // offered choice on its own).
+  // Real feature (2026-12-02, explicit user request): the floor itself,
+  // rounded the same way the chosen tip amount is (roundTipAmount) — shown
+  // alongside "5%" in both the too-low note below and the custom-mode pay-
+  // button hint further down, so a diner typing their own amount always
+  // sees the real ₪ figure, not just the bare percentage.
+  const minimumTipAmount = roundTipAmount(tipBaseAmount * 0.05);
   const customTipMeetsMinimum = customTipAmount >= tipBaseAmount * 0.05;
   const hasChosenTip =
     tipMode === 'percent' ? tipPercent !== null : tipMode === 'custom' ? tipCustomAmount.trim() !== '' && customTipMeetsMinimum : false;
-  const tipAmount = tipMode === 'percent' && tipPercent !== null ? tipBaseAmount * (tipPercent / 100) : tipMode === 'custom' && customTipMeetsMinimum ? customTipAmount : 0;
+  const rawTipAmount = tipMode === 'percent' && tipPercent !== null ? tipBaseAmount * (tipPercent / 100) : tipMode === 'custom' && customTipMeetsMinimum ? customTipAmount : 0;
+  // Real feature (2026-12-02, explicit user request): a percent-based tip
+  // used to carry whatever decimal the raw math produced (e.g. 10% of ₪63 =
+  // ₪6.30) — rounded to a whole number now (roundTipAmount, see its own
+  // comment above), applied uniformly to both the percent and custom-amount
+  // paths.
+  const tipAmount = roundTipAmount(rawTipAmount);
   const total = amountIOwe + tipAmount;
 
   // "X סועדים נתנו טיפ היום" (2026-11-10, explicit request) — real social-
@@ -559,6 +617,11 @@ export function BillSummaryModal({
   }, [restaurantId]);
 
   const [paymentMethod, setPaymentMethod] = useState<'card' | 'cash'>('card');
+  // A cash-declared tip is only ever excluded from the CARD charge — paying
+  // the whole bill in cash already means the tip is settled in person
+  // regardless, so chargeNow === total there (see tipGivenInCash's own
+  // comment above for the full feature).
+  const chargeNow = tipGivenInCash && paymentMethod === 'card' ? amountIOwe : total;
   const [smsReceipt, setSmsReceipt] = useState(false);
   const [closing, setClosing] = useState(false);
   const [closeFailedMessage, setCloseFailedMessage] = useState<string | null>(null);
@@ -628,7 +691,7 @@ export function BillSummaryModal({
     // visit.
     setSuppressGlobalPaidNotice(true);
     const { error } = await supabase.functions.invoke('confirm-card-payment', {
-      body: { session_id: sessionId, tip_amount: tipAmount, split_mode: splitMode },
+      body: { session_id: sessionId, tip_amount: tipAmount, split_mode: splitMode, tip_given_in_cash: tipGivenInCash },
     });
     setClosing(false);
     if (error) {
@@ -936,9 +999,17 @@ export function BillSummaryModal({
               {t('billSummaryTotalLabel')}
             </Text>
             <Text className="text-lg font-bold" style={{ color: colors.success }}>
-              ₪{formatPrice(total)}
+              ₪{formatPrice(chargeNow)}
             </Text>
           </View>
+          {/* Real feature (2026-12-02) — the total above already excludes a
+              cash-declared tip (chargeNow), so this spells out why it's
+              lower than the tip line right above it. */}
+          {chargeNow !== total && (
+            <Text className="pb-1 text-xs" style={{ color: colors.textMuted, textAlign: physicalReadingStart(isRTL) }}>
+              {t('billSummaryTipExcludedFromChargeNote').replace('{amount}', formatPrice(tipAmount))}
+            </Text>
+          )}
           {/* 2026-11-08, explicit request — directly under the total line. */}
           <Text className="pb-3 text-xs" style={{ color: colors.textMuted, textAlign: physicalReadingStart(isRTL) }}>
             {t('billSummaryVatNote')}
@@ -1119,11 +1190,52 @@ export function BillSummaryModal({
               <View className="mt-3 items-start" style={{ flexDirection: rowDirection, gap: 5 }}>
                 <Ionicons name="alert-circle" size={18} color="#38BDF8" style={{ marginTop: 1 }} />
                 <Text className="flex-1 text-[11px] leading-4" style={{ color: colors.textMuted, textAlign: physicalReadingStart(isRTL) }}>
-                  {t('billSummaryTipCustomAmountTooLowMessage')}
+                  {t('billSummaryTipCustomAmountTooLowMessage').replace('{amount}', formatPrice(minimumTipAmount))}
                 </Text>
               </View>
             )}
           </View>
+          {/* Real feature (2026-12-02, explicit user request) — lets the
+              diner declare the tip will be handed to staff in cash at the
+              table instead of riding along with the card charge. See
+              tipGivenInCash's own comment above for why this is shown only
+              once there's a real tip and the bill is being paid by card, and
+              for the honest limitation (self-declared, never enforced). */}
+          {tipAmount > 0 && paymentMethod === 'card' && (
+            <View className="mt-4 border-t pt-3" style={{ borderColor: colors.border }}>
+              <Text className="mb-1.5 text-xs font-semibold" style={{ color: colors.textMuted, textAlign: physicalReadingStart(isRTL) }}>
+                {t('billSummaryTipDeliveryLabel')}
+              </Text>
+              <View style={{ flexDirection: rowDirection, gap: 8 }}>
+                <Pressable
+                  onPress={() => setTipGivenInCash(false)}
+                  className="flex-1 items-center rounded-lg border py-2.5"
+                  style={{ borderColor: !tipGivenInCash ? colors.royalBlue : colors.border, backgroundColor: !tipGivenInCash ? colors.royalBlue : '#FFFFFF' }}
+                >
+                  <Text className="text-center text-sm font-medium" style={{ color: !tipGivenInCash ? '#FFFFFF' : colors.ink }}>
+                    {t('billSummaryTipDeliveryWithPaymentButton')}
+                  </Text>
+                </Pressable>
+                <Pressable
+                  onPress={() => setTipGivenInCash(true)}
+                  className="flex-1 items-center rounded-lg border py-2.5"
+                  style={{ borderColor: tipGivenInCash ? colors.royalBlue : colors.border, backgroundColor: tipGivenInCash ? colors.royalBlue : '#FFFFFF' }}
+                >
+                  <Text className="text-center text-sm font-medium" style={{ color: tipGivenInCash ? '#FFFFFF' : colors.ink }}>
+                    {t('billSummaryTipDeliveryCashButton')}
+                  </Text>
+                </Pressable>
+              </View>
+              {tipGivenInCash && (
+                <View className="mt-2.5 items-start" style={{ flexDirection: rowDirection, gap: 5 }}>
+                  <Ionicons name="alert-circle" size={16} color="#38BDF8" style={{ marginTop: 1 }} />
+                  <Text className="flex-1 text-xs leading-4" style={{ color: colors.textMuted, textAlign: physicalReadingStart(isRTL) }}>
+                    {t('billSummaryTipDeliveryCashNote').replace('{amount}', formatPrice(tipAmount))}
+                  </Text>
+                </View>
+              )}
+            </View>
+          )}
         </View>
 
         {/* Payment preference — no row dividers, equal padding on every row
@@ -1242,7 +1354,7 @@ export function BillSummaryModal({
               color). Shown instead of the tip-required hint below when both
               would otherwise apply — the pending request is the one that
               actually needs acting on. */}
-          {hasPendingRequest && (
+          {!isDependent && hasPendingRequest && (
             <View className="mb-3 items-center rounded-xl border px-3 py-2.5" style={{ backgroundColor: '#EAF6FD', borderColor: '#BAE6FD', position: 'relative' }}>
               {/* Countdown badge (2026-11-25, explicit user request) — fixed
                   physical bottom-left corner, not reading-direction-relative
@@ -1275,18 +1387,97 @@ export function BillSummaryModal({
               </Pressable>
             </View>
           )}
-          {!hasPendingRequest && !hasChosenTip && (
+          {/* Real gap found live (2026-12-02, explicit user request): the
+              dependent's own counterpart to the owner's notice above — same
+              "!" notice recipe, no cancel button (only the owner can cancel
+              their own request, not a dependent) and no sender-countdown-
+              badge styling conflict, just the informational timer. Blocks
+              payment for the exact same reason: the owner is mid-way through
+              adding ANOTHER member, and this diner's own fair even-share
+              would change the moment that request is approved — paying now,
+              before it resolves, would settle at a stale split. */}
+          {isDependent && paymentBlockedByPendingRequest && (
+            // Real fix (2026-12-02, explicit user report): no cancel button
+            // here (unlike the owner's own box above) to naturally push
+            // content above the absolute-positioned countdown badge, so a
+            // generous bottom padding reserves room for it explicitly —
+            // without this, a 2-line message (this one runs longer than the
+            // owner's own) had its own last line sit right under the badge.
+            <View className="mb-3 items-center rounded-xl border px-3 pb-12 pt-2.5" style={{ backgroundColor: '#EAF6FD', borderColor: '#BAE6FD', position: 'relative' }}>
+              {ownerPendingRequestCountdown !== null && (
+                <View
+                  className="items-center rounded-full"
+                  style={{ position: 'absolute', bottom: 8, left: 8, flexDirection: 'row', gap: 3, backgroundColor: colors.royalBlue, paddingHorizontal: 8, paddingVertical: 3 }}
+                >
+                  <Ionicons name="timer-outline" size={12} color="#FFFFFF" />
+                  <Text className="text-[11px] font-bold text-white">{formatCountdown(ownerPendingRequestCountdown)}</Text>
+                </View>
+              )}
+              <View className="w-full items-start" style={{ flexDirection: rowDirection, gap: 6 }}>
+                <Ionicons name="alert-circle" size={18} color="#38BDF8" style={{ marginTop: 1 }} />
+                {/* Real fix (2026-12-02, explicit user report): "הבעלים" read
+                    too formal/impersonal — named by their real display name
+                    instead, same convention as billSummaryOwnerCoversInFullMessage
+                    right above (which already does this). Verb gendered from
+                    ownerParticipant's own real gender when set (same data
+                    this session's gender feature already carries on every
+                    participant), falling back to the slash-notation neutral
+                    otherwise — same convention as GlobalBillingLinkListener's
+                    own Hebrew-only gendering. */}
+                <Text className="flex-1 text-xs leading-4" style={{ color: '#1B2430', textAlign: physicalReadingStart(isRTL) }}>
+                  {t('billSummaryOwnerAddingMemberBlocksPaymentMessage')
+                    .replace('{name}', ownerParticipant?.displayName ?? '')
+                    .replace('{addingVerb}', ownerParticipant?.gender === 'male' ? 'מוסיף' : ownerParticipant?.gender === 'female' ? 'מוסיפה' : 'מוסיף/ה')}
+                </Text>
+              </View>
+            </View>
+          )}
+          {/* Real fix (2026-12-02, explicit user request): the generic
+              "pick a percentage" hint made no sense once the diner is
+              already in custom-amount mode — there's no percentage chip to
+              pick. Tailored message instead, stating the real minimum in
+              both forms (percentage and the actual rounded ₪ amount), same
+              figures as the tip card's own too-low note above. */}
+          {!paymentBlockedByPendingRequest && !hasChosenTip && (
             <Text className="mb-2 text-center text-xs" style={{ color: colors.textMuted }}>
-              {t('billSummaryTipRequiredHint')}
+              {tipMode === 'custom'
+                ? t('billSummaryCustomTipMinimumRequiredHint').replace('{amount}', formatPrice(minimumTipAmount))
+                : t('billSummaryTipRequiredHint')}
             </Text>
           )}
           <Pressable
             onPress={handlePayButtonPress}
-            disabled={!hasChosenTip || closing || cashCalling || hasPendingRequest}
+            disabled={!hasChosenTip || closing || cashCalling || paymentBlockedByPendingRequest}
             className="items-center justify-center rounded-xl"
-            style={{ backgroundColor: colors.royalBlue, minHeight: 48, opacity: !hasChosenTip || closing || cashCalling || hasPendingRequest ? 0.7 : 1 }}
+            style={{ backgroundColor: colors.royalBlue, minHeight: 48, opacity: !hasChosenTip || closing || cashCalling || paymentBlockedByPendingRequest ? 0.7 : 1 }}
           >
             <Text className="text-lg font-semibold text-white">{t('billSummaryPayButton')}</Text>
+            {/* Real feature (2026-12-02, explicit user request) — same badge/
+                icon convention as AccountScreen.tsx's own "סגרו חשבון" button
+                (see that file's own comments for the full history: bidi-safe
+                number-then-₪ order, physical left/right rather than
+                start/end, people glyph only for a real combined account).
+                chargeNow, not total — the amount this exact button press
+                actually charges right now (already excludes a cash-declared
+                tip when relevant, see chargeNow's own comment above). */}
+            <View
+              className="items-center justify-center rounded-full bg-white px-3"
+              style={{ position: 'absolute', left: 12, top: '50%', height: 24, marginTop: -12 }}
+            >
+              <View className="items-center" style={{ flexDirection: rowDirection, gap: 4 }}>
+                <Text className="text-base font-bold" style={{ color: colors.royalBlue }}>
+                  {formatPrice(chargeNow)}
+                </Text>
+                <Text className="text-base font-bold" style={{ color: colors.royalBlue }}>
+                  ₪
+                </Text>
+              </View>
+            </View>
+            {hasGroup && (
+              <View style={{ position: 'absolute', right: 12, top: '50%', height: 24, marginTop: -12, justifyContent: 'center' }}>
+                <Ionicons name="people" size={22} color="#FFFFFF" />
+              </View>
+            )}
           </Pressable>
           {/* Even-split dependent self-cancel (2026-11-29, explicit user
               request): the approving side can also change their mind under

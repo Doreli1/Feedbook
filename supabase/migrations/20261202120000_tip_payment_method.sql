@@ -1,0 +1,24 @@
+-- Real feature (2026-12-02, explicit user request): a diner on
+-- bill-summary.tsx can now pay the bill itself by card while declaring the
+-- TIP will be handed over separately in cash at the table — common real-
+-- world practice ("charge my card for the food, I'll leave cash for the
+-- staff") that this app had no way to represent before. tip_amount already
+-- records the chosen tip; this records HOW the diner said they'd deliver
+-- it, so confirm-card-payment can correctly exclude a cash-declared tip
+-- from the real card charge (amount_paid) while still keeping tip_amount
+-- populated for reporting.
+--
+-- Honest limitation (same conversation, explicit): this is a SELF-DECLARED
+-- value, not an enforced one — there is no technical way to verify a diner
+-- actually leaves cash on the table, any more than a restaurant can verify
+-- it today without this app. Its value is a paper trail: comparing
+-- aggregate declared-cash-tips against what staff actually report
+-- collecting lets a manager spot systemic mismatches over time, which is
+-- the real, honest shape "oversight and fairness" takes here — not
+-- per-transaction enforcement, which isn't possible for a physical cash
+-- handoff regardless of what any app records.
+--
+-- Nullable: null for any row with tip_amount = 0 (nothing to deliver
+-- either way) and for every row written before this column existed.
+alter table payment_participant_shares
+  add column tip_payment_method text null check (tip_payment_method in ('cash', 'card'));

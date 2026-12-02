@@ -53,6 +53,19 @@ export interface AccountParticipant {
   // lives on session_participants as of 2026-10-15, assigned once at
   // join-session and reused by every order), not bar-excluded anymore.
   tipAmount: number;
+  // Real feature (2026-12-02, explicit user request/concern) — a diner can
+  // declare a tip will be handed to staff in cash at the table instead of
+  // riding along with their card charge (payment_participant_shares.
+  // tip_payment_method, 20261202120000_tip_payment_method.sql). This is
+  // SELF-DECLARED, never verified: there's no technical way to confirm cash
+  // actually changes hands. Surfaced here specifically so the UI can mark a
+  // cash-declared tip as unconfirmed instead of folding it silently into
+  // tipAmount as if it were as certain as a card tip — a real, serious gap
+  // found live: an end-of-shift mismatch between a diner's declared cash tip
+  // and what staff actually collected could otherwise look like unreported
+  // cash or theft, when the honest explanation may simply be that the diner
+  // never left it. null when tipAmount is 0 (nothing declared either way).
+  tipPaymentMethod: 'cash' | 'card' | null;
   // How THIS diner settled their own share (payments.payment_method,
   // resolved through their own payment_participant_shares row) — moved
   // here from AccountRow 2026-10-22, per explicit request: payment method
@@ -147,8 +160,17 @@ export interface AccountRow {
   cancelledCount: number;
   // Sum of payment_participant_shares.tip_amount for this session (PRD
   // §5.1.5 lists "סך טיפ כולל" alongside the account total) — 0 today for
-  // the same reason as paymentMethod above.
+  // the same reason as paymentMethod above. Includes BOTH confirmed
+  // (card) and self-declared (cash) tips — see totalDeclaredCashTip below
+  // for the unconfirmed subset that's already counted inside this number.
   totalTip: number;
+  // Real feature (2026-12-02) — the portion of totalTip that's a
+  // self-declared cash tip (AccountParticipant.tipPaymentMethod === 'cash'),
+  // not yet confirmed by any staff action. A SUBSET of totalTip, not
+  // additional to it. Surfaced separately so the account total never reads
+  // as "this much cash is guaranteed to be in the tip pool" — see
+  // tipPaymentMethod's own comment for why that distinction matters.
+  totalDeclaredCashTip: number;
   // Credit/cash split of totalCost (2026-10-25, per explicit request) —
   // computed bottom-up same as paymentStatus: sum of each participant's own
   // totalCost, grouped by THEIR OWN paymentMethod (a per-diner fact, not a
@@ -247,13 +269,13 @@ export function useAccounts(restaurantId: string | undefined) {
       // writing these rows.
       supabase
         .from('payments')
-        .select('session_id, payment_method, payment_participant_shares(participant_id, tip_amount, status), table_sessions!inner(restaurant_id)')
+        .select('session_id, payment_method, payment_participant_shares(participant_id, tip_amount, tip_payment_method, status), table_sessions!inner(restaurant_id)')
         .eq('table_sessions.restaurant_id', restaurantId)
         .returns<
           {
             session_id: string;
             payment_method: string | null;
-            payment_participant_shares: { participant_id: string; tip_amount: number; status: 'pending' | 'paid' }[];
+            payment_participant_shares: { participant_id: string; tip_amount: number; tip_payment_method: 'cash' | 'card' | null; status: 'pending' | 'paid' }[];
           }[]
         >(),
       // Real bug found 2026-11-05: the order_items-driven query above can
@@ -316,13 +338,19 @@ export function useAccounts(restaurantId: string | undefined) {
 
     const pendingByItemId = new Map((pendingRequests ?? []).map((r) => [r.order_item_id, r.id]));
     const totalTipBySessionId = new Map<string, number>();
+    const totalDeclaredCashTipBySessionId = new Map<string, number>();
     const tipByParticipantId = new Map<string, number>();
+    const tipPaymentMethodByParticipantId = new Map<string, 'cash' | 'card' | null>();
     const paymentMethodByParticipantId = new Map<string, 'credit_card' | 'cash' | null>();
     const paymentStatusByParticipantId = new Map<string, 'open' | 'paid'>();
     for (const p of paymentRows ?? []) {
       for (const share of p.payment_participant_shares ?? []) {
         totalTipBySessionId.set(p.session_id, (totalTipBySessionId.get(p.session_id) ?? 0) + Number(share.tip_amount));
         tipByParticipantId.set(share.participant_id, (tipByParticipantId.get(share.participant_id) ?? 0) + Number(share.tip_amount));
+        tipPaymentMethodByParticipantId.set(share.participant_id, share.tip_payment_method);
+        if (share.tip_payment_method === 'cash') {
+          totalDeclaredCashTipBySessionId.set(p.session_id, (totalDeclaredCashTipBySessionId.get(p.session_id) ?? 0) + Number(share.tip_amount));
+        }
         paymentMethodByParticipantId.set(share.participant_id, p.payment_method as 'credit_card' | 'cash' | null);
         paymentStatusByParticipantId.set(share.participant_id, share.status === 'paid' ? 'paid' : 'open');
       }
@@ -377,6 +405,7 @@ export function useAccounts(restaurantId: string | undefined) {
           totalCost: 0,
           cancelledCount: 0,
           totalTip: totalTipBySessionId.get(session.id) ?? 0,
+          totalDeclaredCashTip: totalDeclaredCashTipBySessionId.get(session.id) ?? 0,
         };
         bySession.set(session.id, sessionRow);
       }
@@ -404,9 +433,10 @@ export function useAccounts(restaurantId: string | undefined) {
         // stable for the bar as it already is for a table.
         const realParticipantId = order.session_participants?.id;
         const tipAmount = !realParticipantId ? 0 : (tipByParticipantId.get(realParticipantId) ?? 0);
+        const tipPaymentMethod = !realParticipantId ? null : (tipPaymentMethodByParticipantId.get(realParticipantId) ?? null);
         const paymentMethod = !realParticipantId ? null : (paymentMethodByParticipantId.get(realParticipantId) ?? null);
         const paymentStatus = resolvedPaymentStatus(realParticipantId);
-        participant = { participantId: participantKey, displayNumber, items: [], totalCost: 0, tipAmount, paymentMethod, paymentStatus };
+        participant = { participantId: participantKey, displayNumber, items: [], totalCost: 0, tipAmount, tipPaymentMethod, paymentMethod, paymentStatus };
         sessionRow.participants.push(participant);
       }
 
@@ -461,6 +491,7 @@ export function useAccounts(restaurantId: string | undefined) {
         totalCost: 0,
         cancelledCount: 0,
         totalTip: 0,
+        totalDeclaredCashTip: 0,
         totalCredit: 0,
         totalCash: 0,
       });
@@ -494,6 +525,7 @@ export function useAccounts(restaurantId: string | undefined) {
         items: [],
         totalCost: 0,
         tipAmount: tipByParticipantId.get(sp.id) ?? 0,
+        tipPaymentMethod: tipPaymentMethodByParticipantId.get(sp.id) ?? null,
         paymentMethod: paymentMethodByParticipantId.get(sp.id) ?? null,
         paymentStatus: resolvedPaymentStatus(sp.id),
       });

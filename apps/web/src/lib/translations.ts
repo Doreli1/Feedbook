@@ -473,6 +473,16 @@ const translations = {
     accountsPendingApprovalBadge: 'ממתין לאישור',
     accountsApproveAction: 'אישור',
     accountsRejectAction: 'דחייה',
+    // Real feature (2026-12-02, explicit user request/concern): a diner can
+    // declare a tip will be handed to staff in cash instead of through the
+    // card charge (bill-summary.tsx's own tip-delivery choice) — self-
+    // declared, never verified. Flagged here so it never reads as guaranteed
+    // cash: a real end-of-shift mismatch between what was declared and what
+    // staff actually collected could otherwise look like unreported cash or
+    // theft, when the diner may simply never have left it.
+    accountsCashTipUnconfirmedBadge: 'מזומן, לא מאומת',
+    accountsCashTipUnconfirmedTooltip: 'הסועד הצהיר שיימסר טיפ זה במזומן בשולחן — לא אומת שהמזומן אכן ניתן.',
+    accountsDeclaredCashTipNote: 'מתוכם ₪{amount} הוצהרו במזומן ע"י סועדים, טרם אומתו',
     accountsNoEventsYet: 'עדיין לא נרשמו אירועי תשלום לביקור זה.',
     accountsEventCharge: 'חיוב',
     accountsEventRefund: 'זיכוי',
@@ -1237,6 +1247,9 @@ const translations = {
     accountsPendingApprovalBadge: 'Pending approval',
     accountsApproveAction: 'Approve',
     accountsRejectAction: 'Reject',
+    accountsCashTipUnconfirmedBadge: 'Cash, unconfirmed',
+    accountsCashTipUnconfirmedTooltip: 'The diner declared this tip would be handed over in cash at the table — not confirmed that the cash was actually given.',
+    accountsDeclaredCashTipNote: 'Of which ₪{amount} was declared in cash by diners, not yet confirmed',
     accountsNoEventsYet: 'No payment events recorded for this visit yet.',
     accountsEventCharge: 'Charge',
     accountsEventRefund: 'Refund',

@@ -703,14 +703,14 @@ isOneToOne: false
                   ]
                 },"payment_participant_shares": {
                   Row: {
-                    "amount_due": number,"amount_paid": number,"id": string,"paid_at": string | null,"participant_id": string,"payment_id": string,"status": string,"tip_amount": number
+                    "amount_due": number,"amount_paid": number,"id": string,"paid_at": string | null,"participant_id": string,"payment_id": string,"status": string,"tip_amount": number,"tip_payment_method": string | null
                   }
                   ComputedFields: never
                   Insert: {
-                    "amount_due": number,"amount_paid"?: number,"id"?: string,"paid_at"?: string | null,"participant_id": string,"payment_id": string,"status"?: string,"tip_amount"?: number
+                    "amount_due": number,"amount_paid"?: number,"id"?: string,"paid_at"?: string | null,"participant_id": string,"payment_id": string,"status"?: string,"tip_amount"?: number,"tip_payment_method"?: string | null
                   }
                   Update: {
-                    "amount_due"?: number,"amount_paid"?: number,"id"?: string,"paid_at"?: string | null,"participant_id"?: string,"payment_id"?: string,"status"?: string,"tip_amount"?: number
+                    "amount_due"?: number,"amount_paid"?: number,"id"?: string,"paid_at"?: string | null,"participant_id"?: string,"payment_id"?: string,"status"?: string,"tip_amount"?: number,"tip_payment_method"?: string | null
                   }
                   Relationships: [
                     {

@@ -164,6 +164,13 @@ Deno.serve(async (req) => {
   // step would be, but validated as a real, non-negative number.
   const rawTip = body?.tip_amount;
   const tipAmount = typeof rawTip === "number" && Number.isFinite(rawTip) && rawTip >= 0 ? rawTip : 0;
+  // Real feature (2026-12-02, explicit user request) — the diner can declare
+  // the tip will be handed over separately in cash at the table instead of
+  // riding along with this card charge (20261202120000_tip_payment_method.sql
+  // has the full reasoning, including why this can only ever be a
+  // self-declared signal, never an enforced one). Only meaningful while
+  // there's an actual tip to deliver one way or the other.
+  const tipGivenInCash = body?.tip_given_in_cash === true && tipAmount > 0;
   // Group split choice (2026-11-15) — only meaningful once a real group
   // exists below; defaults to 'even' when omitted or unrecognized, matching
   // the mobile client's own default-selected value.
@@ -281,7 +288,10 @@ Deno.serve(async (req) => {
     subtotalsByParticipantId.set(member.id, memberSubtotal);
   }
   const combinedSubtotal = Array.from(subtotalsByParticipantId.values()).reduce((sum, s) => sum + s, 0);
-  const amountDue = combinedSubtotal + tipAmount;
+  // Real feature (2026-12-02): a cash-declared tip is never added to the
+  // real card charge — see tipGivenInCash's own comment above. The food/
+  // drink portion still goes through the card either way.
+  const amountDue = combinedSubtotal + (tipGivenInCash ? 0 : tipAmount);
 
   const receiptNumber = generatePlaceholderReceiptNumber();
   const nowIso = new Date().toISOString();
@@ -323,9 +333,10 @@ Deno.serve(async (req) => {
         status: "paid",
         paid_at: nowIso,
         tip_amount: 0,
+        tip_payment_method: null,
       };
     }
-    const amount = splitMode === "full" ? amountDue : perShare + (isCaller ? tipAmount : 0);
+    const amount = splitMode === "full" ? amountDue : perShare + (isCaller && !tipGivenInCash ? tipAmount : 0);
     return {
       payment_id: payment.id,
       participant_id: member.id,
@@ -334,6 +345,7 @@ Deno.serve(async (req) => {
       status: "paid",
       paid_at: nowIso,
       tip_amount: isCaller ? tipAmount : 0,
+      tip_payment_method: isCaller && tipAmount > 0 ? (tipGivenInCash ? "cash" : "card") : null,
     };
   });
 

@@ -570,8 +570,16 @@ const translations = {
     billSummaryTipperCountLabel: '{count} סועדים נתנו טיפ היום',
     billSummaryTipperCountSingularLabel: 'סועד אחד נתן טיפ היום',
     // Shown above the pay button while no tip chip/amount has been chosen
-    // yet (2026-11-10) — explains why it's disabled.
+    // yet (2026-11-10) — explains why it's disabled. Percent mode only as of
+    // 2026-12-02 — custom-amount mode gets its own tailored hint instead,
+    // billSummaryCustomTipMinimumRequiredHint below.
     billSummaryTipRequiredHint: 'בחרו אחוז טיפ כדי להמשיך — אפשר גם 0%.',
+    // Real feature (2026-12-02, explicit user request): custom-amount mode's
+    // own counterpart — "pick a percentage" made no sense once there's no
+    // percentage chip to pick. States the real minimum both ways (percentage
+    // and the actual rounded ₪ figure, same as the tip card's own too-low
+    // note).
+    billSummaryCustomTipMinimumRequiredHint: 'הזינו סכום של לפחות 5% מהחשבון (₪{amount}) כדי להמשיך.',
     // Real bug found live (2026-11-25): a pending "add friend" request (sent,
     // not yet approved/declined by the friend) didn't block payment at all —
     // picking a tip and paying went through on just the caller's own share
@@ -580,6 +588,17 @@ const translations = {
     // myPendingRequests is non-empty; the button itself is disabled for the
     // same condition.
     billSummaryPendingRequestBlocksPaymentMessage: 'לא ניתן לבצע תשלום כל עוד יש בקשת הוספת חבר הממתינה לאישור. בטלו את הבקשה כדי לשלם באופן עצמאי, או המתינו לתשובת החבר.',
+    // Real gap found live (2026-12-02, explicit user request) — the
+    // dependent's own counterpart: shown on an ALREADY-APPROVED member's own
+    // screen while the owner is mid-way through adding yet another friend.
+    // No cancel action here (only the owner can cancel their own request) —
+    // just the reason payment is paused.
+    // Real fix (2026-12-02, explicit user report): "הבעלים" read too
+    // formal/impersonal — named by their real display name instead, same
+    // convention as billSummaryOwnerCoversInFullMessage above. {addingVerb}
+    // is filled in gendered ("מוסיף"/"מוסיפה"/"מוסיף/ה") from the owner's own
+    // real gender when set — see this screen's own replace() call.
+    billSummaryOwnerAddingMemberBlocksPaymentMessage: '{name} {addingVerb} כרגע חבר נוסף לחשבון המשותף. התשלום מושהה עד שהבקשה תיענה, כדי שהחלוקה השווה תישאר הוגנת לכולם.',
     cancelPendingRequestButton: 'ביטול הבקשה',
     // Real bug found live (2026-11-25): a dependent whose group owner picked
     // "תשלום מלא עליי" still saw the regular pay flow (tip choice, payment
@@ -589,8 +608,33 @@ const translations = {
     billSummaryOwnerCoversInFullMessage: '{name} בחר/ה לשלם את החשבון המשותף במלואו — אין צורך שתשלמו דבר. אם תרצו לשלם בעצמכם, אפשר לבטל ולשלם רק את החלק שלכם.',
     // Warm floor message for the free-amount field (2026-11-10, explicit
     // request: friendly tone, not a scolding error) — shown only once the
-    // diner has typed something below 5% of their own subtotal.
-    billSummaryTipCustomAmountTooLowMessage: 'תודה שבחרתם לתת טיפ משלכם! נשמח שהסכום יהיה לפחות 5% מהחשבון, כדי שהוא יעזור לצוות כמו שצריך.',
+    // diner has typed something below 5% of their own subtotal. {amount}
+    // added 2026-12-02 (explicit user request) — the real rounded ₪ figure
+    // alongside the percentage, not just the bare "5%".
+    billSummaryTipCustomAmountTooLowMessage: 'תודה שבחרתם לתת טיפ משלכם! נשמח שהסכום יהיה לפחות 5% (₪{amount}) מהחשבון, כדי שהוא יעזור לצוות כמו שצריך.',
+    // Real feature (2026-12-02, explicit user request) — lets the diner
+    // declare the tip will be handed to staff in cash at the table instead
+    // of riding along with the card charge. See tip_payment_method's own
+    // migration comment for the honest limitation: self-declared, never
+    // enforced — there is no technical way to verify cash actually changes
+    // hands at a table.
+    billSummaryTipDeliveryLabel: 'כיצד תמסרו את הטיפ?',
+    billSummaryTipDeliveryWithPaymentButton: 'בתשלום',
+    billSummaryTipDeliveryCashButton: 'במזומן',
+    // Softened 2026-12-02 (explicit user request) — the original wording
+    // implied the cash had to be handed directly to a staff member in
+    // person, but leaving it on the table and walking away is just as
+    // normal and common a way to tip in cash. Corrected the same day
+    // (second user note): this app's own payment happens on the diner's own
+    // phone, with no physical bill presented at the table at all — "בפנקס
+    // החשבון" (in the bill folder) assumes a paper bill that never exists
+    // here. A tip jar/bowl the restaurant can place on each table is the
+    // realistic equivalent instead.
+    billSummaryTipDeliveryCashNote: 'אפשר להשאיר ₪{amount} במזומן על השולחן (למשל בקערית הטיפים, אם יש) או למסור אותם ישירות לצוות — איך שנוח לכם. תודה שאתם דואגים לצוות שלנו!',
+    // Shown under the total line only once it excludes a cash-declared tip
+    // (chargeNow !== total) — explains why it's lower than the tip line
+    // right above it.
+    billSummaryTipExcludedFromChargeNote: 'לא כולל ₪{amount} טיפ שיימסר במזומן בשולחן',
     // Shown directly under the price breakdown's total line (2026-11-08).
     billSummaryVatNote: 'המחיר כולל מע"מ',
     billSummaryPaymentPreferenceTitle: 'העדפה לתשלום',
@@ -1052,10 +1096,17 @@ const translations = {
     billSummaryTipperCountLabel: '{count} diners tipped today',
     billSummaryTipperCountSingularLabel: 'One diner tipped today',
     billSummaryTipRequiredHint: 'Pick a tip percentage to continue — 0% works too.',
+    billSummaryCustomTipMinimumRequiredHint: 'Enter an amount of at least 5% of the bill (₪{amount}) to continue.',
     billSummaryPendingRequestBlocksPaymentMessage: 'You can’t pay while a friend request is still awaiting approval. Cancel it to pay on your own, or wait for your friend’s answer.',
+    billSummaryOwnerAddingMemberBlocksPaymentMessage: '{name} is currently adding another friend to the shared account. Payment is paused until the request is answered, so the even split stays fair for everyone.',
     cancelPendingRequestButton: 'Cancel request',
     billSummaryOwnerCoversInFullMessage: '{name} chose to cover the whole combined bill — there’s nothing for you to pay. If you’d rather pay on your own, you can cancel and pay just your own share.',
-    billSummaryTipCustomAmountTooLowMessage: 'Thanks for choosing your own tip amount! Please make it at least 5% of the bill, so it really helps the team.',
+    billSummaryTipCustomAmountTooLowMessage: 'Thanks for choosing your own tip amount! Please make it at least 5% of the bill (₪{amount}), so it really helps the team.',
+    billSummaryTipDeliveryLabel: 'How will you give the tip?',
+    billSummaryTipDeliveryWithPaymentButton: 'With the payment',
+    billSummaryTipDeliveryCashButton: 'In cash',
+    billSummaryTipDeliveryCashNote: 'You can leave ₪{amount} in cash on the table (for example, in a tip jar, if there is one) or hand it directly to the staff — whatever works for you. Thanks for looking out for our team!',
+    billSummaryTipExcludedFromChargeNote: 'Not including ₪{amount} tip to be given in cash at the table',
     billSummaryVatNote: 'Price includes VAT',
     billSummaryPaymentPreferenceTitle: 'Payment preference',
     billSummaryCardLabel: 'Mastercard •••• 5555',

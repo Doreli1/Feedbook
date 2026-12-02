@@ -395,7 +395,18 @@ function ParticipantSummaryRow({
           {isBar ? t('accountsBarTicketLabel') : t('accountsSubAccountLabel')} {participant.displayNumber}
         </td>
         <td className="px-3 py-2 text-sm text-ink">₪{formatAmount(participant.totalCost)}</td>
-        <td className="px-3 py-2 text-sm text-ink">₪{formatAmount(participant.tipAmount)}</td>
+        <td className="px-3 py-2 text-sm text-ink">
+          ₪{formatAmount(participant.tipAmount)}
+          {/* Same unconfirmed-cash-tip distinction as the session-level
+              total below (see AccountParticipant.tipPaymentMethod's own
+              comment) — a small badge here, since this cell has no room for
+              a full sentence the way the session total's own note does. */}
+          {participant.tipPaymentMethod === 'cash' && (
+            <span className="ms-1.5 rounded-full bg-warning-soft px-1.5 py-0.5 text-[10px] font-bold text-warning" title={t('accountsCashTipUnconfirmedTooltip')}>
+              {t('accountsCashTipUnconfirmedBadge')}
+            </span>
+          )}
+        </td>
         <td className="px-3 py-2 text-sm text-ink">{participant.paymentMethod ? t(PAYMENT_METHOD_LABEL_KEYS[participant.paymentMethod]) : '—'}</td>
         <td className="px-3 py-2">
           <PaymentStatusBadge status={participant.paymentStatus} level="participant" />
@@ -804,6 +815,20 @@ function AccountSummaryRows({ row, expanded, onToggle, isHistory }: { row: Accou
                 </td>
                 <td className="px-3 py-3 text-sm text-ink" rowSpan={rowCount}>
                   ₪{formatAmount(row.totalTip)}
+                  {/* Real feature (2026-12-02, explicit user request/concern)
+                      — a self-declared cash tip is already counted inside
+                      totalTip above, but must never read as guaranteed cash:
+                      a real end-of-shift mismatch between what a diner
+                      declared and what staff actually collected could
+                      otherwise look like unreported cash or theft, when the
+                      diner may simply never have left it. Spelled out
+                      explicitly rather than just a badge, since this number
+                      feeds the shared tip-pool reconciliation staff rely on. */}
+                  {row.totalDeclaredCashTip > 0 && (
+                    <div className="mt-0.5 text-[11px] font-normal text-warning">
+                      {t('accountsDeclaredCashTipNote').replace('{amount}', formatAmount(row.totalDeclaredCashTip))}
+                    </div>
+                  )}
                 </td>
                 {/* Expand chevron moved to the far side (2026-10-22, per
                     explicit request) — was the first column, now the last. */}
