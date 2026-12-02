@@ -63,6 +63,14 @@ export default function ProfileScreen() {
   const [editingName, setEditingName] = useState(false);
   const [nameDraft, setNameDraft] = useState('');
   const [savingName, setSavingName] = useState(false);
+  // Real feature (2026-11-30, explicit user request) — see
+  // user_profiles.gender's own migration comment and genderFieldLabel's own
+  // translation comment for the full story. genderModalOpen doubles as both
+  // the one-time post-sign-up prompt (opened automatically below, once,
+  // right after a brand-new profile row is seeded) and the later
+  // edit-anytime picker (opened from this screen's own settings row).
+  const [gender, setGender] = useState<'male' | 'female' | null>(null);
+  const [genderModalOpen, setGenderModalOpen] = useState(false);
 
   useEffect(() => {
     let cancelled = false;
@@ -75,13 +83,14 @@ export default function ProfileScreen() {
 
       const { data: profile } = await supabase
         .from('user_profiles')
-        .select('display_name')
+        .select('display_name, gender')
         .eq('user_id', current.user.id)
         .maybeSingle();
 
       if (cancelled) return;
       if (profile) {
         setDisplayName(profile.display_name);
+        setGender(profile.gender === 'male' || profile.gender === 'female' ? profile.gender : null);
         return;
       }
 
@@ -101,7 +110,16 @@ export default function ProfileScreen() {
       const metaName = (current.user.user_metadata?.full_name ?? current.user.user_metadata?.name) as string | undefined;
       const fallbackName = metaName?.trim() || current.user.email?.split('@')[0] || t('defaultDinerName');
       await supabase.from('user_profiles').upsert({ user_id: current.user.id, display_name: fallbackName });
-      if (!cancelled) setDisplayName(fallbackName);
+      if (cancelled) return;
+      setDisplayName(fallbackName);
+      // This "no row yet" branch is the one place every sign-up path (email,
+      // Google, Facebook) passes through exactly once, right after creating
+      // their very first profile row — the natural "post sign-up" moment to
+      // ask, without a dedicated onboarding screen of its own. gender stays
+      // null (the column's own default) until the diner actually picks one
+      // below; dismissing this modal without choosing leaves it that way,
+      // same as explicitly picking genderUnspecifiedOption later.
+      setGenderModalOpen(true);
     }
 
     void load();
@@ -128,6 +146,13 @@ export default function ProfileScreen() {
     setSavingName(false);
     setDisplayName(trimmed);
     setEditingName(false);
+  }
+
+  async function chooseGender(value: 'male' | 'female' | null) {
+    setGenderModalOpen(false);
+    setGender(value);
+    if (!session) return;
+    await supabase.from('user_profiles').upsert({ user_id: session.user.id, display_name: displayName ?? t('defaultDinerName'), gender: value });
   }
 
   // Biometric/device-PIN gate before changing the password (2026-11-15,
@@ -214,6 +239,25 @@ export default function ProfileScreen() {
               {t('changePassword')}
             </Text>
           </Pressable>
+          {/* Set/change gender, any time (2026-11-30, explicit user request)
+              — same row this diner lands on automatically once, right after
+              sign-up, via genderModalOpen's own auto-open in the load()
+              effect above; re-openable here for anyone who skipped it then
+              or wants to change it later. */}
+          <Pressable
+            onPress={() => setGenderModalOpen(true)}
+            className="items-center gap-3 border-t px-4 py-4"
+            style={{ flexDirection: rowDirection, borderColor: colors.border }}
+          >
+            <Ionicons name="male-female-outline" size={22} color={colors.textMuted} />
+            <Text className="flex-1 text-base text-[#1B2430]" style={{ textAlign: physicalReadingStart(isRTL) }}>
+              {t('genderFieldLabel')}
+            </Text>
+            <Text className="text-sm" style={{ color: colors.textMuted }}>
+              {gender === 'male' ? t('genderMaleOption') : gender === 'female' ? t('genderFemaleOption') : t('genderUnspecifiedOption')}
+            </Text>
+            <Ionicons name={isRTL ? 'chevron-back' : 'chevron-forward'} size={16} color={colors.textMuted} />
+          </Pressable>
         </View>
 
         <View className="overflow-hidden rounded-xl bg-white" style={{ borderColor: colors.border, borderWidth: 1 }}>
@@ -282,6 +326,43 @@ export default function ProfileScreen() {
             </View>
           </View>
         </View>
+      </Modal>
+
+      {/* Doubles as the one-time post-sign-up prompt and the later
+          edit-anytime picker (see genderModalOpen's own comment above) — a
+          plain tap-to-choose list (no separate save/cancel) since this is a
+          lightweight, always-skippable preference, not a form. Backdrop tap
+          dismisses it, same as the one-time prompt simply being skipped. */}
+      <Modal visible={genderModalOpen} transparent statusBarTranslucent navigationBarTranslucent animationType="fade" onRequestClose={() => setGenderModalOpen(false)}>
+        <Pressable className="flex-1 items-center justify-center bg-black/40 px-6" onPress={() => setGenderModalOpen(false)}>
+          <Pressable onPress={(e) => e.stopPropagation()} className="w-full max-w-sm rounded-2xl bg-white p-5">
+            <Text className="mb-1 text-lg font-bold text-[#1B2430]" style={{ textAlign: physicalReadingStart(isRTL) }}>
+              {t('genderPromptTitle')}
+            </Text>
+            <Text className="mb-4 text-sm leading-5 text-[#6E6A61]" style={{ textAlign: physicalReadingStart(isRTL) }}>
+              {t('genderPromptMessage')}
+            </Text>
+            {(
+              [
+                { value: 'male' as const, label: t('genderMaleOption') },
+                { value: 'female' as const, label: t('genderFemaleOption') },
+                { value: null, label: t('genderUnspecifiedOption') },
+              ]
+            ).map((opt, i) => (
+              <Pressable
+                key={opt.label}
+                onPress={() => void chooseGender(opt.value)}
+                className={`items-center justify-between rounded-xl px-4 py-3.5 ${i > 0 ? 'mt-2' : ''}`}
+                style={{ flexDirection: rowDirection, backgroundColor: gender === opt.value ? colors.royalBlue : '#F6F4EF' }}
+              >
+                <Text className="text-sm font-medium" style={{ color: gender === opt.value ? '#FFFFFF' : colors.ink }}>
+                  {opt.label}
+                </Text>
+                {gender === opt.value && <Ionicons name="checkmark" size={18} color="#FFFFFF" />}
+              </Pressable>
+            ))}
+          </Pressable>
+        </Pressable>
       </Modal>
 
       <ConfirmModal

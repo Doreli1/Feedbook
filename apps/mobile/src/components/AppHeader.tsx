@@ -95,6 +95,10 @@ interface Props {
   // flex-row mirroring (see the real bug noted on that line).
   right: ReactNode;
   left: ReactNode;
+  // See HeaderInsideModalContext's own comment below — pass true only when
+  // AppHeader itself renders inside an outer translucent Modal (as of
+  // 2026-11-30, just bill-summary.tsx). Defaults to false, the normal case.
+  insideModal?: boolean;
 }
 
 // The shared navy top bar every real screen mockup uses
@@ -119,7 +123,28 @@ export function useHeaderCompact() {
   return useContext(HeaderCompactContext);
 }
 
-export function AppHeader({ right, left }: Props) {
+// Real bug found live (2026-11-30, user report — the mail/"⋮" dropdowns on
+// bill-summary.tsx not opening in vertical symmetry with the same icons on
+// AccountScreen/OrderingHeader): measureAnchor's own topInset compensation
+// (see that function's comment) assumes the ICON itself sits in a normal,
+// non-Modal frame while only the dropdown PANEL opens inside its own
+// translucent Modal — exactly true for OrderingHeader/profile.tsx/
+// restaurant-details.tsx, where AppHeader renders directly in the screen.
+// bill-summary.tsx's AppHeader is different: its whole screen is itself a
+// `<Modal statusBarTranslucent navigationBarTranslucent>` (see that file's
+// own root return), so the ICON already sits at the literal top of the
+// physical screen too — adding topInset there double-compensates, pushing
+// the panel an extra status-bar's-height too low, breaking the "just below
+// the icon" symmetry every other screen gets. This context lets
+// HeaderMailIcon/HeaderMenu (shared, used from both kinds of screens) skip
+// the compensation only where it would be wrong, driven by AppHeader's own
+// `insideModal` prop rather than each icon guessing its own context.
+const HeaderInsideModalContext = createContext(false);
+export function useHeaderInsideModal() {
+  return useContext(HeaderInsideModalContext);
+}
+
+export function AppHeader({ right, left, insideModal = false }: Props) {
   // Real bug (2026-10-27): this used to be plain flex-row, relying entirely
   // on the native I18nManager.isRTL flag to mirror `right`/`left` into
   // their correctly-named positions — confirmed on a real device that this
@@ -183,6 +208,7 @@ export function AppHeader({ right, left }: Props) {
           evaluateOverflow();
         }}
       >
+        <HeaderInsideModalContext.Provider value={insideModal}>
         <HeaderCompactContext.Provider value={compact}>
           <View
             style={{ flexDirection: rowDirection, alignItems: 'center' }}
@@ -205,6 +231,7 @@ export function AppHeader({ right, left }: Props) {
             {left}
           </View>
         </HeaderCompactContext.Provider>
+        </HeaderInsideModalContext.Provider>
       </View>
     </View>
   );
@@ -277,9 +304,15 @@ export function HeaderMenu({ icon = 'ellipsis-vertical' }: { icon?: 'ellipsis-ve
   const [anchor, setAnchor] = useState<{ top: number; left?: number; right?: number }>({ top: 96, right: 16 });
   const iconRef = useRef<ViewInstance>(null);
   const insets = useSafeAreaInsets();
+  // See HeaderInsideModalContext's own comment — AppHeader is already inside
+  // an outer translucent Modal on screens like bill-summary.tsx, so the
+  // icon itself already sits at the literal screen top; no extra
+  // compensation needed there (real bug found live 2026-11-30 — see that
+  // comment for why the normal case still needs insets.top).
+  const insideModal = useHeaderInsideModal();
 
   function openMenu() {
-    measureAnchor(iconRef, setAnchor, 224, insets.top); // w-56
+    measureAnchor(iconRef, setAnchor, 224, insideModal ? 0 : insets.top); // w-56
     setOpen(true);
   }
   // Only a diner with a live table (restaurantId set) has a restaurant to
@@ -398,9 +431,12 @@ export function HeaderMailIcon() {
   const { t, isRTL } = useI18n();
   const { session } = useSession();
   const { reminder, loading: reminderLoading } = useOpenSessionReminder(session?.user.id);
-  const { notifications: paymentNotifications, unreadCount: paymentUnreadCount, markRead: markPaymentRead, loading: paymentLoading } = usePaymentNotifications(session?.user.id);
-  const loading = reminderLoading || paymentLoading;
   const currentSessionId = useTableSessionStore((s) => s.sessionId);
+  const { notifications: paymentNotifications, unreadCount: paymentUnreadCount, markRead: markPaymentRead, loading: paymentLoading } = usePaymentNotifications(
+    session?.user.id,
+    currentSessionId,
+  );
+  const loading = reminderLoading || paymentLoading;
   const setTableSession = useTableSessionStore((s) => s.setTableSession);
   const [open, setOpen] = useState(false);
   // Measured anchor (2026-10-28), same approach as HeaderMenu's own "⋮"
@@ -408,9 +444,12 @@ export function HeaderMailIcon() {
   const [anchor, setAnchor] = useState<{ top: number; left?: number; right?: number }>({ top: 96, right: 16 });
   const iconRef = useRef<ViewInstance>(null);
   const insets = useSafeAreaInsets();
+  // See HeaderInsideModalContext's own comment on HeaderMenu's identical use
+  // of it just above in this file.
+  const insideModal = useHeaderInsideModal();
 
   function openPanel() {
-    measureAnchor(iconRef, setAnchor, 320, insets.top); // w-80
+    measureAnchor(iconRef, setAnchor, 320, insideModal ? 0 : insets.top); // w-80
     setOpen(true);
   }
 
@@ -575,9 +614,14 @@ export function HeaderBellIcon({ onNavigate }: { onNavigate?: (target: { orderId
   const [anchor, setAnchor] = useState<{ top: number; left?: number; right?: number }>({ top: 96, right: 16 });
   const iconRef = useRef<ViewInstance>(null);
   const insets = useSafeAreaInsets();
+  // See HeaderInsideModalContext's own comment on HeaderMenu's identical use
+  // of it above in this file — not currently reachable from any
+  // Modal-wrapped screen, but kept consistent so this icon doesn't silently
+  // reintroduce the same bug if it ever is.
+  const insideModal = useHeaderInsideModal();
 
   function openPanel() {
-    measureAnchor(iconRef, setAnchor, 320, insets.top); // w-80
+    measureAnchor(iconRef, setAnchor, 320, insideModal ? 0 : insets.top); // w-80
     setOpen(true);
   }
 

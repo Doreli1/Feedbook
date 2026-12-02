@@ -12,8 +12,8 @@ import { supabase } from '../../lib/supabase';
 import { extractFunctionErrorCode } from '../../lib/functionError';
 import { useTableSessionStore } from '../../lib/tableSessionStore';
 import { colors } from '../../theme';
-import { useAccountItems, type AccountItem } from './useAccountItems';
-import { useSessionParticipants, type SessionParticipant } from './useSessionParticipants';
+import type { AccountItem } from './useAccountItems';
+import type { SessionParticipant } from './useSessionParticipants';
 import { EndVisitReasonModal } from './EndVisitReasonModal';
 
 type AccountSubTab = 'general' | 'personal';
@@ -519,7 +519,25 @@ export function StripCell({ label, value, icon }: { label: string; value: string
 // already imports both AccountScreen and BillSummaryModal with no such
 // cycle, so it owns the open/close boolean and this screen just asks for it
 // through a plain callback, same as any other "tell my parent" prop.
-export function AccountScreen({ onRequestBillSummary }: { onRequestBillSummary: () => void }) {
+//
+// participants/items (2026-11-30, explicit user request/usability finding)
+// — also owned by OrderingScreen.tsx now, for the same reason: this screen
+// used to run its own useAccountItems/useSessionParticipants instance that
+// started fetching from scratch every time the account tab was entered
+// (it fully unmounts/remounts on every tab switch, same conditional-render
+// pattern as BillSummaryModal's own open/close), which visibly looked like
+// the screen "rebuilding itself" each time. OrderingScreen now owns ONE
+// long-lived instance of both hooks, shared with BillSummaryModal, so
+// switching back to this tab shows already-fresh data instantly.
+export function AccountScreen({
+  onRequestBillSummary,
+  participants,
+  items,
+}: {
+  onRequestBillSummary: () => void;
+  participants: SessionParticipant[];
+  items: AccountItem[];
+}) {
   const { t, isRTL } = useI18n();
   const rowDirection = visualRowDirection(isRTL);
   const insets = useSafeAreaInsets();
@@ -545,12 +563,6 @@ export function AccountScreen({ onRequestBillSummary }: { onRequestBillSummary: 
   const sessionId = useTableSessionStore((s) => s.sessionId);
   const participantId = useTableSessionStore((s) => s.participantId);
 
-  // Lifted here (2026-10-10) rather than fetched separately inside
-  // AccountItemsTable — the bottom panel now needs the same total the table
-  // shows, so both read from one fetch instead of two independent
-  // subscriptions to the same session's data.
-  const { items } = useAccountItems(sessionId);
-  const { participants } = useSessionParticipants(sessionId);
   // Real bug found live (2026-11-17, user report): a diner who already paid
   // and left (left_at set, by confirm-card-payment) kept showing up in this
   // screen's own avatar carousel as if still an active table-mate. Scoped
@@ -623,11 +635,17 @@ export function AccountScreen({ onRequestBillSummary }: { onRequestBillSummary: 
   // What this diner will actually pay once they tap the button below, shown
   // identically on BOTH tabs (2026-11-30, explicit user request) — their own
   // even-split share once a billing group exists under 'even' mode, or just
-  // their own order otherwise. An owner who picked 'full' (not this fix's
-  // scope — ownerCoversInFull/billedToSomeoneInFullMode above already hides
-  // this entirely for a dependent) still falls back to personalTotal here,
-  // same as before this change.
-  const myPayableAmount = hasBillingGroup && effectiveSplitMode === 'even' ? myShareOfCombined : personalTotal;
+  // their own order when there's no group at all. Real bug found live
+  // (2026-11-30): an OWNER who picked 'full' themselves used to still fall
+  // back to personalTotal here — showing only their own order's amount, as
+  // if they had no group at all, even though they'd just committed to
+  // paying the WHOLE combined bill (own + every added friend's order).
+  // billedToSomeoneInFullMode above already diverts a DEPENDENT whose owner
+  // is in 'full' mode to a completely different button/branch before this
+  // value is ever rendered, so the remaining 'full' case reaching here is
+  // always the owner themselves — combinedGroupSubtotal is their real
+  // payable amount.
+  const myPayableAmount = !hasBillingGroup ? personalTotal : effectiveSplitMode === 'even' ? myShareOfCombined : combinedGroupSubtotal;
 
   // "End visit without an order" flow (2026-10-19, user request): confirm
   // → pick a reason → personalized success — see leave-session Edge
@@ -889,19 +907,23 @@ export function AccountScreen({ onRequestBillSummary }: { onRequestBillSummary: 
             </View>
           </View>
           )}
-          {/* Even-split signal (2026-11-30, explicit user request, replaces
-              an earlier text-notice attempt the user found visually off) —
-              a plain people glyph, no background, mirrored on the button's
-              OTHER physical side from the amount badge above (`right: 12`,
-              not `left` — hardcoded physical, same reasoning as that
-              badge's own comment on why start/end props aren't used here),
-              white like the button's own label text. Shown whenever
-              myPayableAmount reflects this diner's even share of a combined
-              account rather than their own raw order alone — same
-              condition as that const's own switch away from personalTotal
-              (which already excludes billedToSomeoneInFullMode, since that
-              requires 'full', not 'even'). */}
-          {hasBillingGroup && effectiveSplitMode === 'even' && (
+          {/* Combined-account signal (2026-11-30, explicit user request,
+              replaces an earlier text-notice attempt the user found visually
+              off) — a plain people glyph, no background, mirrored on the
+              button's OTHER physical side from the amount badge above
+              (`right: 12`, not `left` — hardcoded physical, same reasoning
+              as that badge's own comment on why start/end props aren't used
+              here), white like the button's own label text. Shown whenever
+              myPayableAmount reflects more than just this diner's own raw
+              order — a combined account, whether split evenly (their own
+              share) or this diner is the owner covering the whole thing in
+              'full' mode (real bug found live 2026-11-30: this used to be
+              gated to 'even' only, so an owner in 'full' mode got neither
+              the right total NOR this icon — see myPayableAmount's own
+              comment, same underlying fix). billedToSomeoneInFullMode above
+              already diverts a dependent covered by someone else to a
+              completely different branch before this renders. */}
+          {hasBillingGroup && (
             <View style={{ position: 'absolute', right: 12, top: '50%', height: 24, marginTop: -12, justifyContent: 'center' }}>
               <Ionicons name="people" size={22} color="#FFFFFF" />
             </View>

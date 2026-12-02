@@ -39,6 +39,25 @@ function errorResponse(code: string, message: string, status: number) {
   return jsonResponse({ error: { code, message } }, status);
 }
 
+type Gender = "male" | "female" | null;
+
+// Real feature (2026-12-02, explicit user request — user_profiles.gender
+// didn't exist when this function's own notifications were first written):
+// addresses the CALLER (the person declining/cancelling, named in third
+// person below) by their real gender when it's set, same slash-notation
+// fallback as before otherwise. The notification's own READER never needed
+// a parallel gender lookup — Hebrew's 2nd-person "-ך" suffix ("שלך",
+// "באחריותך") is spelled identically for both genders without niqud, so
+// switching the old PLURAL "you" wording ("שלכם") to singular ("שלך") reads
+// correctly regardless of the reader's own gender, with no extra query.
+function pickGendered(gender: Gender, male: string, female: string, neutral: string): string {
+  return gender === "male" ? male : gender === "female" ? female : neutral;
+}
+
+function normalizeGender(value: unknown): Gender {
+  return value === "male" || value === "female" ? value : null;
+}
+
 Deno.serve(async (req) => {
   if (req.method === "OPTIONS") {
     return new Response(null, { headers: CORS_HEADERS });
@@ -146,15 +165,20 @@ Deno.serve(async (req) => {
     if (requesterParticipant?.user_id) {
       const { data: callerProfile } = await admin
         .from("user_profiles")
-        .select("display_name")
+        .select("display_name, gender")
         .eq("user_id", callerId)
         .maybeSingle();
-      const callerName = (callerProfile?.display_name ?? "").trim() || "החבר שהזמנתם";
+      const callerName = (callerProfile?.display_name ?? "").trim() || "החבר שהזמנת";
+      const callerGender = normalizeGender(callerProfile?.gender);
+      const declineVerb = pickGendered(callerGender, "סירב", "סירבה", "סירב/ה");
+      const chooseVerb = pickGendered(callerGender, "בחר", "בחרה", "בחר/ה");
+      const hisHer = pickGendered(callerGender, "שלו", "שלה", "שלו/ה");
+      const hisHerResponsibility = pickGendered(callerGender, "באחריותו", "באחריותה", "באחריותו/ה");
       const { error: notifyError } = await admin.from("notifications").insert({
         user_id: requesterParticipant.user_id,
         type: "billing_link_cancelled",
-        title: `${callerName} סירב/ה להצטרף לחשבון המשותף`,
-        body: `${callerName} בחר/ה שלא להצטרף לחשבון המשותף שהצעתם. ההזמנה שלו/ה תמשיך להיות באחריותו/ה בלבד.`,
+        title: `${callerName} ${declineVerb} להצטרף לחשבון המשותף`,
+        body: `${callerName} ${chooseVerb} שלא להצטרף לחשבון המשותף שהצעת. ההזמנה ${hisHer} תמשיך להיות ${hisHerResponsibility} בלבד.`,
         session_id: sessionId,
       });
       if (notifyError) {
@@ -193,15 +217,19 @@ Deno.serve(async (req) => {
     if (ownerParticipant?.user_id) {
       const { data: callerProfile } = await admin
         .from("user_profiles")
-        .select("display_name")
+        .select("display_name, gender")
         .eq("user_id", callerId)
         .maybeSingle();
-      const callerName = (callerProfile?.display_name ?? "").trim() || "החבר שלכם";
+      const callerName = (callerProfile?.display_name ?? "").trim() || "החבר שלך";
+      const callerGender = normalizeGender(callerProfile?.gender);
+      const cancelVerb = pickGendered(callerGender, "ביטל", "ביטלה", "ביטל/ה");
+      const chooseVerb = pickGendered(callerGender, "בחר", "בחרה", "בחר/ה");
+      const hisHerShare = pickGendered(callerGender, "חלקו", "חלקה", "חלקו/ה");
       const { error: notifyError } = await admin.from("notifications").insert({
         user_id: ownerParticipant.user_id,
         type: "billing_link_cancelled",
-        title: `${callerName} ביטל/ה את השיתוף בחשבון`,
-        body: `${callerName} בחר/ה לחזור לשלם על חלקו/ה בחשבון המשותף באופן עצמאי.`,
+        title: `${callerName} ${cancelVerb} את השיתוף בחשבון`,
+        body: `${callerName} ${chooseVerb} לחזור לשלם על ${hisHerShare} בחשבון המשותף באופן עצמאי.`,
         session_id: sessionId,
       });
       if (notifyError) {

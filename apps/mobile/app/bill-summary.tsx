@@ -9,8 +9,8 @@ import { FeedbookWordmark } from '../src/components/FeedbookWordmark';
 import { ErrorModal } from '../src/components/ErrorModal';
 import { CallWaiterModals, useCallWaiter } from '../src/components/CallWaiterButton';
 import { ParticipantsRow, StripCell } from '../src/components/account/AccountScreen';
-import { useAccountItems } from '../src/components/account/useAccountItems';
-import { useSessionParticipants } from '../src/components/account/useSessionParticipants';
+import { useAccountItems, type AccountItem } from '../src/components/account/useAccountItems';
+import { useSessionParticipants, type SessionParticipant } from '../src/components/account/useSessionParticipants';
 import { extractFunctionErrorCode } from '../src/lib/functionError';
 import { goBackOrHome } from '../src/lib/goBackOrHome';
 import { useI18n, visualRowDirection, physicalReadingStart } from '../src/lib/i18n';
@@ -89,7 +89,27 @@ import { colors } from '../src/theme';
 // for the one case that still needs a real route — goBackOrHome's own
 // doc comment: an OS process resume landing directly on this screen with
 // no stack behind it.
-export function BillSummaryModal({ onClose }: { onClose?: () => void }) {
+export function BillSummaryModal({
+  onClose,
+  participants: participantsProp,
+  items: itemsProp,
+  refreshParticipants: refreshParticipantsProp,
+}: {
+  onClose?: () => void;
+  // Normally supplied by OrderingScreen.tsx (2026-11-30, explicit user
+  // request/usability finding), which owns ONE long-lived instance of both
+  // hooks shared with AccountScreen.tsx — this screen used to run its own
+  // separate instance that started fetching from scratch on every single
+  // open, which visibly looked like the screen "rebuilding itself" each
+  // time, even though the data it landed on was always correct. All three
+  // stay optional so the thin BillSummaryScreen route fallback below (OS
+  // resume landing directly on this screen with no OrderingScreen mounted
+  // to supply them from) still works standalone — see the fallback hooks
+  // just below, which only actually fetch in that case.
+  participants?: SessionParticipant[];
+  items?: AccountItem[];
+  refreshParticipants?: () => Promise<void> | void;
+}) {
   const router = useRouter();
   const dismiss = onClose ?? (() => goBackOrHome(router));
   const { t, isRTL } = useI18n();
@@ -111,8 +131,16 @@ export function BillSummaryModal({ onClose }: { onClose?: () => void }) {
   // subAccountNumber (see tableSessionStore.ts's own comment).
   const personalAccountDisplay = isBarTable ? (barTicketNumber != null ? String(barTicketNumber).padStart(4, '0') : '—') : (subAccountNumber ?? '—');
 
-  const { items } = useAccountItems(sessionId);
-  const { participants, refresh: refreshParticipants } = useSessionParticipants(sessionId);
+  // Passing null once a real prop value exists short-circuits each hook's
+  // own fetch/subscribe to a no-op (see their own early-return on a null
+  // sessionId) — the normal (OrderingScreen-driven) path never pays for a
+  // second, redundant subscription; only the standalone-route fallback ever
+  // exercises these.
+  const fallbackItems = useAccountItems(itemsProp ? null : sessionId);
+  const items = itemsProp ?? fallbackItems.items;
+  const fallbackParticipants = useSessionParticipants(participantsProp ? null : sessionId);
+  const participants = participantsProp ?? fallbackParticipants.participants;
+  const refreshParticipants = refreshParticipantsProp ?? fallbackParticipants.refresh;
   const me = participants.find((p) => p.participantId === participantId);
 
   // Real bug found live (2026-11-25): a diner ADDED to someone else's
@@ -347,22 +375,32 @@ export function BillSummaryModal({ onClose }: { onClose?: () => void }) {
   // the whole session — no separate fetch needed. The server (confirm-card-
   // payment) recomputes all of this itself from order_items and never
   // trusts these client-side numbers; they're preview-only.
-  const [splitMode, setSplitMode] = useState<'even' | 'full'>('even');
   // Real bug found live (2026-11-30, user report): this screen unmounts and
   // remounts every time it's closed and reopened (BillSummaryModal,
-  // conditionally rendered by OrderingScreen.tsx), so the hardcoded 'even'
-  // default above used to win again on every single re-open, discarding
-  // whatever the owner had genuinely chosen last time (now correctly
-  // persisted server-side — see the removed reset-on-unmount effect that
-  // used to undo this). 'even' is only the honest default the very first
-  // time a friend is added (set_account_split_mode's own column default,
+  // conditionally rendered by OrderingScreen.tsx), so a hardcoded 'even'
+  // default used to win again on every single re-open, discarding whatever
+  // the owner had genuinely chosen last time (now correctly persisted
+  // server-side — see the removed reset-on-unmount effect that used to undo
+  // this). 'even' is only the honest default the very first time a friend is
+  // added (set_account_split_mode's own column default,
   // 20261125190000_account_split_mode_sync.sql) — on every later re-open,
   // the real default is "whatever the owner picked last", read the exact
   // same way a dependent's own effectiveSplitMode already reads it
-  // (me.accountSplitMode). Guarded to run only ONCE per mount, the moment
-  // the owner's own row actually loads — never again afterward, so it never
-  // fights the owner's own very next tap on the toggle below (which is what
-  // keeps accountSplitMode in sync going forward).
+  // (me.accountSplitMode). Seeded lazily from `me` (already real data as of
+  // this render now that participants arrive as a prop from the always-
+  // mounted OrderingScreen, not a fresh per-mount fetch) instead of via a
+  // post-mount effect — reading it one render late is exactly the "flash
+  // back to even, then snap to full" rebuild look the user reported for the
+  // 'full' case specifically (invisible for 'even' only because that already
+  // matched the hardcoded default).
+  const [splitMode, setSplitMode] = useState<'even' | 'full'>(() => (me?.accountSplitMode === 'full' ? 'full' : 'even'));
+  // Still needed for the standalone-route fallback path (no props — the
+  // internal useSessionParticipants hook starts empty and fetches), where
+  // `me` genuinely isn't known yet on first render. Guarded to run only ONCE
+  // per mount, the moment the owner's own row actually loads — never again
+  // afterward, so it never fights the owner's own very next tap on the
+  // toggle below (which is what keeps accountSplitMode in sync going
+  // forward).
   const splitModeInitializedRef = useRef(false);
   useEffect(() => {
     if (isDependent || splitModeInitializedRef.current || !me) return;
@@ -459,20 +497,21 @@ export function BillSummaryModal({ onClose }: { onClose?: () => void }) {
   // a friend was added — a 5% tip on a 60₪/70₪ combined 130₪ account came
   // out to 3₪ (5% of 60) instead of the diner's own intended 6.5₪ (5% of
   // 130), and the restaurant's own tip records only ever reflected one
-  // diner's personal slice, never the pair's real combined total. Fixed by
-  // making the BASE itself an explicit choice (user request) rather than
-  // silently always picking one or the other.
-  // Narrowed the same day (second user report): this choice is only
-  // meaningful while the active payer is covering the FULL combined bill —
-  // under the default 'even' split, each member only ever pays their own
-  // even share, so the tip is always computed from THAT diner's own
-  // personal subtotal and the choice isn't shown at all. Never true for a
-  // dependent — they never pay "full for everyone" themselves (see
-  // ownerCoversInFull's own comment above, where they instead get an
+  // diner's personal slice, never the pair's real combined total.
+  // Narrowed the same day (second user report): this only matters while the
+  // active payer is covering the FULL combined bill — under the default
+  // 'even' split, each member only ever pays their own even share, so the
+  // tip is always computed from THAT diner's own personal subtotal. Never
+  // true for a dependent — they never pay "full for everyone" themselves
+  // (see ownerCoversInFull's own comment above, where they instead get an
   // end-visit flow with no tip at all).
-  const [tipBase, setTipBase] = useState<'personal' | 'combined'>('personal');
-  const canChooseTipBase = !isDependent && hasGroup && splitMode === 'full';
-  const tipBaseAmount = canChooseTipBase && tipBase === 'combined' ? combinedSubtotal : subtotal;
+  // Originally an explicit choice between the two bases (2026-11-25), with
+  // its own toggle UI right above the tip chips — removed per explicit
+  // request (2026-11-30): once the owner picks "תשלום מלא עליי" they're
+  // unambiguously covering the whole combined bill, so the tip (percent or
+  // manual amount) is now always computed from that same combined total,
+  // with nothing left to choose.
+  const tipBaseAmount = !isDependent && hasGroup && splitMode === 'full' ? combinedSubtotal : subtotal;
   // Free-amount floor (2026-11-10, explicit request): a diner who wants to
   // name their own amount still has to mean it as a real tip, not a token
   // few agorot — 5% of the chosen tip base, the same floor the percent chips
@@ -669,6 +708,7 @@ export function BillSummaryModal({ onClose }: { onClose?: () => void }) {
     <Modal visible transparent statusBarTranslucent navigationBarTranslucent animationType="slide" onRequestClose={dismiss}>
     <View className="flex-1" style={{ backgroundColor: colors.background }}>
       <AppHeader
+        insideModal
         right={
           <>
             <HeaderBackButton onPress={dismiss} />
@@ -997,40 +1037,6 @@ export function BillSummaryModal({ onClose }: { onClose?: () => void }) {
             >
               {tippersToday === 1 ? t('billSummaryTipperCountSingularLabel') : t('billSummaryTipperCountLabel').replace('{count}', String(tippersToday))}
             </Text>
-          )}
-          {/* Real bug found live (2026-11-25, same report as tipBaseAmount's
-              own comment above): once a friend is on this account, the tip
-              base is a real choice, not something to silently assume either
-              way — shown only once there's an actual combined total to
-              choose between (myAccountMembers.length > 0), same visual
-              language as the split-mode buttons above (selected = filled
-              royalBlue). */}
-          {canChooseTipBase && (
-            <View className="mt-3">
-              <Text className="mb-1.5 text-xs font-semibold" style={{ color: colors.textMuted, textAlign: physicalReadingStart(isRTL) }}>
-                {t('billSummaryTipBaseLabel')}
-              </Text>
-              <View style={{ flexDirection: rowDirection, gap: 8 }}>
-                <Pressable
-                  onPress={() => setTipBase('personal')}
-                  className="flex-1 items-center rounded-lg border py-2.5"
-                  style={{ borderColor: tipBase === 'personal' ? colors.royalBlue : colors.border, backgroundColor: tipBase === 'personal' ? colors.royalBlue : '#FFFFFF' }}
-                >
-                  <Text className="text-center text-sm font-medium" style={{ color: tipBase === 'personal' ? '#FFFFFF' : colors.ink }}>
-                    {t('billSummaryTipBasePersonalButton')}
-                  </Text>
-                </Pressable>
-                <Pressable
-                  onPress={() => setTipBase('combined')}
-                  className="flex-1 items-center rounded-lg border py-2.5"
-                  style={{ borderColor: tipBase === 'combined' ? colors.royalBlue : colors.border, backgroundColor: tipBase === 'combined' ? colors.royalBlue : '#FFFFFF' }}
-                >
-                  <Text className="text-center text-sm font-medium" style={{ color: tipBase === 'combined' ? '#FFFFFF' : colors.ink }}>
-                    {t('billSummaryTipBaseCombinedButton')}
-                  </Text>
-                </Pressable>
-              </View>
-            </View>
           )}
           <View className="mt-3">
             {/* Two "tabs" (2026-11-10, explicit request): tipMode==='percent'

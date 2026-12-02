@@ -965,14 +965,14 @@ isOneToOne: false
                   ]
                 },"user_profiles": {
                   Row: {
-                    "birthdate": string | null,"created_at": string,"display_name": string,"feedstars_activity_score": number,"feedstars_tier_id": number | null,"language_preference": string,"nickname": string | null,"profile_photo_url": string | null,"updated_at": string,"user_id": string
+                    "birthdate": string | null,"created_at": string,"display_name": string,"feedstars_activity_score": number,"feedstars_tier_id": number | null,"gender": string | null,"language_preference": string,"nickname": string | null,"profile_photo_url": string | null,"updated_at": string,"user_id": string
                   }
                   ComputedFields: never
                   Insert: {
-                    "birthdate"?: string | null,"created_at"?: string,"display_name": string,"feedstars_activity_score"?: number,"feedstars_tier_id"?: number | null,"language_preference"?: string,"nickname"?: string | null,"profile_photo_url"?: string | null,"updated_at"?: string,"user_id": string
+                    "birthdate"?: string | null,"created_at"?: string,"display_name": string,"feedstars_activity_score"?: number,"feedstars_tier_id"?: number | null,"gender"?: string | null,"language_preference"?: string,"nickname"?: string | null,"profile_photo_url"?: string | null,"updated_at"?: string,"user_id": string
                   }
                   Update: {
-                    "birthdate"?: string | null,"created_at"?: string,"display_name"?: string,"feedstars_activity_score"?: number,"feedstars_tier_id"?: number | null,"language_preference"?: string,"nickname"?: string | null,"profile_photo_url"?: string | null,"updated_at"?: string,"user_id"?: string
+                    "birthdate"?: string | null,"created_at"?: string,"display_name"?: string,"feedstars_activity_score"?: number,"feedstars_tier_id"?: number | null,"gender"?: string | null,"language_preference"?: string,"nickname"?: string | null,"profile_photo_url"?: string | null,"updated_at"?: string,"user_id"?: string
                   }
                   Relationships: [
                     {
@@ -1164,7 +1164,7 @@ isOneToOne: false
                            },
 "session_participant_profiles":
 { Args: { "p_session_id": string }; Returns: {
-              "account_split_mode": string,"billed_to_participant_id": string,"display_name": string,"is_host": boolean,"left_at": string,"participant_id": string,"pending_billing_request_at": string,"pending_billing_request_from": string,"profile_photo_url": string
+              "account_split_mode": string,"billed_to_participant_id": string,"display_name": string,"gender": string,"is_host": boolean,"left_at": string,"participant_id": string,"pending_billing_request_at": string,"pending_billing_request_from": string,"profile_photo_url": string
             }[]
                            },
 "set_account_split_mode":

@@ -38,6 +38,13 @@ export interface SessionParticipant {
   // billedToParticipantId), never their own, since they don't make this
   // choice themselves.
   accountSplitMode: 'even' | 'full';
+  // Real feature (2026-11-30, explicit user request) — lets a personal,
+  // one-on-one message (e.g. GlobalBillingLinkListener's own request
+  // dialog) grammatically address this participant correctly in Hebrew,
+  // instead of defaulting to masculine or showing a slash-notation stand-in.
+  // null = never set (existing account, or skipped the one-time prompt in
+  // profile.tsx) — callers fall back to the same neutral wording as before.
+  gender: 'male' | 'female' | null;
 }
 
 // Table-mates row (ניהול חשבון, מוקאפים 10.1/10.2) — every participant who
@@ -75,6 +82,7 @@ export function useSessionParticipants(sessionId: string | null) {
         pendingBillingRequestFrom: row.pending_billing_request_from,
         pendingBillingRequestAt: row.pending_billing_request_at,
         accountSplitMode: row.account_split_mode === 'full' ? 'full' : 'even',
+        gender: row.gender === 'male' || row.gender === 'female' ? row.gender : null,
       })),
     );
     setLoading(false);

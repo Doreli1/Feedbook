@@ -43,6 +43,20 @@ function errorResponse(code: string, message: string, status: number) {
   return jsonResponse({ error: { code, message } }, status);
 }
 
+type Gender = "male" | "female" | null;
+
+// Real feature (2026-12-02, explicit user request — same fix as
+// respond-to-personal-account-link's own identical helper, see its comment
+// there for the full reasoning) — addresses the CALLER (the owner removing
+// a member, named in third person below) by their real gender when set.
+function pickGendered(gender: Gender, male: string, female: string, neutral: string): string {
+  return gender === "male" ? male : gender === "female" ? female : neutral;
+}
+
+function normalizeGender(value: unknown): Gender {
+  return value === "male" || value === "female" ? value : null;
+}
+
 Deno.serve(async (req) => {
   if (req.method === "OPTIONS") {
     return new Response(null, { headers: CORS_HEADERS });
@@ -219,17 +233,20 @@ Deno.serve(async (req) => {
         .in("id", activeMemberIdsBeingRemoved);
       const { data: callerProfile } = await admin
         .from("user_profiles")
-        .select("display_name")
+        .select("display_name, gender")
         .eq("user_id", callerId)
         .maybeSingle();
-      const callerName = (callerProfile?.display_name ?? "").trim() || "החבר שהוסיף אתכם";
+      const callerName = (callerProfile?.display_name ?? "").trim() || "החבר שהוסיף אותך";
+      const callerGender = normalizeGender(callerProfile?.gender);
+      const cancelVerb = pickGendered(callerGender, "ביטל", "ביטלה", "ביטל/ה");
+      const removeVerb = pickGendered(callerGender, "הסיר", "הסירה", "הסיר/ה");
       const notifyRows = (removedParticipants ?? [])
         .filter((p): p is { user_id: string } => p.user_id !== null)
         .map((p) => ({
           user_id: p.user_id,
           type: "billing_link_cancelled",
-          title: `${callerName} ביטל/ה את השיתוף בחשבון`,
-          body: `${callerName} הסיר/ה אתכם מהחשבון המשותף. התשלום על ההזמנה שלכם חזר להיות באחריותכם, כרגיל.`,
+          title: `${callerName} ${cancelVerb} את השיתוף בחשבון`,
+          body: `${callerName} ${removeVerb} אותך מהחשבון המשותף. התשלום על ההזמנה שלך חזר להיות באחריותך, כרגיל.`,
           session_id: sessionId,
         }));
       if (notifyRows.length > 0) {

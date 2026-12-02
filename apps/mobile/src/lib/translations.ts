@@ -100,6 +100,18 @@ const translations = {
     // Biometric/device-PIN gate shown before entering set-new-password.tsx
     // (2026-11-15, explicit request) — see profile.tsx's own comment.
     changePasswordAuthPrompt: 'אמתו את זהותכם כדי להמשיך לשינוי הסיסמה',
+    // Real feature (2026-11-30, explicit user request) — see
+    // user_profiles.gender's own migration comment for why a self-reported
+    // field, not OAuth, is the source. Shown once right after a brand-new
+    // profile row is seeded (profile.tsx's own "no row yet" branch, which
+    // covers every sign-up path — email, Google, Facebook — identically),
+    // skippable, and re-openable any time after from the same settings row.
+    genderFieldLabel: 'מגדר',
+    genderPromptTitle: 'איך לפנות אליך?',
+    genderPromptMessage: 'כדי שהודעות אישיות באפליקציה ינוסחו נכון, ספר/י לנו איך לפנות אליך. אפשר גם לדלג ולהשלים זאת מאוחר יותר כאן בפרופיל.',
+    genderMaleOption: 'זכר',
+    genderFemaleOption: 'נקבה',
+    genderUnspecifiedOption: 'לא צוין',
     displayName: 'שם תצוגה',
     save: 'שמירה',
     signOut: 'התנתקות',
@@ -468,7 +480,24 @@ const translations = {
     // Real-time approval request (2026-11-17, explicit request) — shown
     // globally, on any screen, the moment someone asks to add this diner.
     personalAccountLinkRequestTitle: 'בקשה להוספה לחשבון אישי',
-    personalAccountLinkRequestMessage: '{name} מבקש/ת להוסיף אתכם לחשבון האישי שלהם, כך שהם ישלמו עבורכם (או תתחלקו שווה בשווה). לאשר?',
+    // Real fix (2026-11-30, explicit user request): was written in second-
+    // person PLURAL ("אתכם"/"שלהם"/"עבורכם") even though this message is
+    // shown to exactly one recipient at a time (GlobalBillingLinkListener's
+    // own per-participant modal) — switched to singular, addressing the
+    // reader as one person (masculine default, same convention as every
+    // other second-person copy in this app — see project memory on
+    // addressing the user בלשון זכר). The sender's own gender stays dynamic
+    // via the existing slash notation ("מבקש/ת"), extended consistently to
+    // "שלו/ה" and "ישלם/תשלם" below, since that's real per-sender data, not
+    // a stand-in for the reader.
+    // Superseded for Hebrew (2026-11-30) by buildPersonalAccountLinkRequestMessageHe
+    // in GlobalBillingLinkListener.tsx, which uses the new user_profiles.gender
+    // field to address both people by their real gender when it's known,
+    // falling back to this exact wording otherwise. Kept here (unused by the
+    // 'he' render path now) only so this key stays valid for TranslationKey —
+    // the English value right below is still live, since English's singular
+    // "they" needs no gendering.
+    personalAccountLinkRequestMessage: '{name} מבקש/ת להוסיף אותך לחשבון האישי שלו/ה, כך שהוא/היא ישלם/תשלם עבורך (או שתתחלק איתו/ה שווה בשווה). לאשר?',
     personalAccountLinkApproveButton: 'אשר',
     personalAccountLinkDeclineButton: 'סרב',
     personalAccountLinkRequestFailedTitle: 'לא הצלחנו לעדכן',
@@ -558,13 +587,6 @@ const translations = {
     // anymore — same notice styling as billSummaryPendingRequestBlocksPaymentMessage,
     // shown instead of the whole tip/payment section once ownerCoversInFull.
     billSummaryOwnerCoversInFullMessage: '{name} בחר/ה לשלם את החשבון המשותף במלואו — אין צורך שתשלמו דבר. אם תרצו לשלם בעצמכם, אפשר לבטל ולשלם רק את החלק שלכם.',
-    // Real bug found live (2026-11-25): tip percent used to always be
-    // calculated from this diner's own personal subtotal, even once a friend
-    // was added to the account — made an explicit choice instead of always
-    // picking one side. Shown only once a friend is actually on the account.
-    billSummaryTipBaseLabel: 'הטיפ יחושב מתוך:',
-    billSummaryTipBasePersonalButton: 'החשבון האישי שלי',
-    billSummaryTipBaseCombinedButton: 'הסכום הכולל (כולל חברים)',
     // Warm floor message for the free-amount field (2026-11-10, explicit
     // request: friendly tone, not a scolding error) — shown only once the
     // diner has typed something below 5% of their own subtotal.
@@ -731,6 +753,12 @@ const translations = {
     editProfile: 'Edit profile',
     changePassword: 'Change password',
     changePasswordAuthPrompt: 'Verify your identity to continue to change your password',
+    genderFieldLabel: 'Gender',
+    genderPromptTitle: 'How should we address you?',
+    genderPromptMessage: 'So personal messages in the app are phrased correctly, tell us how to address you. You can also skip this and set it later here in your profile.',
+    genderMaleOption: 'Male',
+    genderFemaleOption: 'Female',
+    genderUnspecifiedOption: 'Not specified',
     displayName: 'Display name',
     save: 'Save',
     signOut: 'Sign out',
@@ -1027,9 +1055,6 @@ const translations = {
     billSummaryPendingRequestBlocksPaymentMessage: 'You can’t pay while a friend request is still awaiting approval. Cancel it to pay on your own, or wait for your friend’s answer.',
     cancelPendingRequestButton: 'Cancel request',
     billSummaryOwnerCoversInFullMessage: '{name} chose to cover the whole combined bill — there’s nothing for you to pay. If you’d rather pay on your own, you can cancel and pay just your own share.',
-    billSummaryTipBaseLabel: 'Calculate the tip from:',
-    billSummaryTipBasePersonalButton: 'My own account',
-    billSummaryTipBaseCombinedButton: 'The combined total (with friends)',
     billSummaryTipCustomAmountTooLowMessage: 'Thanks for choosing your own tip amount! Please make it at least 5% of the bill, so it really helps the team.',
     billSummaryVatNote: 'Price includes VAT',
     billSummaryPaymentPreferenceTitle: 'Payment preference',

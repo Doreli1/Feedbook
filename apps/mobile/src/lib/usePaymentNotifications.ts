@@ -20,21 +20,26 @@ interface RawRow {
 // Mail-icon "payment completed" messages (2026-11-08, real feature — see
 // confirm-cash-payment/index.ts and 20261108100000_cash_payment_confirmation.sql).
 // Unlike useNotifications.ts (order events, deliberately scoped to the
-// diner's CURRENT sessionId — see that hook's own comment), this is NOT
-// session-scoped: the whole point of this message is that it survives
-// after the table_session it's about is long closed, so the diner can
-// still find it later from their profile screen. Same `notifications`
-// table, same per-user RLS, just a different `type` and no session filter.
+// diner's CURRENT sessionId — see that hook's own comment), payment_completed
+// is NOT session-scoped: the whole point of that message is that it survives
+// after the table_session it's about is long closed, so the diner can still
+// find it later from their profile screen, acting as a receipt.
 //
 // Widened 2026-11-29 (explicit request) to also carry 'billing_link_
 // cancelled' (respond-to-personal-account-link's own "cancel an active
-// link" branch, 20261129150000) — a different real-life event, but the
-// SAME diner-facing shape (title/body, tap-to-mark-read, survives past the
-// session) this hook already provides, so it's reused rather than built a
-// second time. The hook's own name stays as-is — "account-related notices",
-// not literally payment-only anymore, but renaming it is a bigger, unrelated
-// change than this feature needs.
-export function usePaymentNotifications(userId: string | undefined) {
+// link" branch, 20261129150000) — reused the same diner-facing shape
+// (title/body, tap-to-mark-read) rather than build a second one. Real gap
+// found live (2026-12-02, explicit user request): unlike a payment receipt,
+// a cancelled/declined billing-link notice is only meaningful for the visit
+// it happened during — the diner didn't want it still showing up once
+// they're seated at a totally different restaurant on a later visit. So
+// THIS type, unlike payment_completed, IS scoped to the diner's CURRENT
+// sessionId, the same way useNotifications.ts's own bell already scopes
+// order events — passed in as an optional second argument (optional because
+// this hook is also used from profile.tsx's own header, where there's no
+// active session at all; billing_link_cancelled rows simply don't show
+// there, same as the bell showing nothing with no sessionId).
+export function usePaymentNotifications(userId: string | undefined, sessionId?: string | null) {
   const [notifications, setNotifications] = useState<PaymentNotification[]>([]);
   const [loading, setLoading] = useState(true);
 
@@ -44,14 +49,11 @@ export function usePaymentNotifications(userId: string | undefined) {
       setLoading(false);
       return;
     }
-    const { data } = await supabase
-      .from('notifications')
-      .select('id, title, body, sent_at, read_at')
-      .eq('user_id', userId)
-      .in('type', ['payment_completed', 'billing_link_cancelled'])
-      .order('sent_at', { ascending: false })
-      .limit(20)
-      .returns<RawRow[]>();
+    let query = supabase.from('notifications').select('id, title, body, sent_at, read_at').eq('user_id', userId);
+    query = sessionId
+      ? query.or(`type.eq.payment_completed,and(type.eq.billing_link_cancelled,session_id.eq.${sessionId})`)
+      : query.eq('type', 'payment_completed');
+    const { data } = await query.order('sent_at', { ascending: false }).limit(20).returns<RawRow[]>();
 
     setNotifications(
       (data ?? []).map((row) => ({
@@ -63,7 +65,7 @@ export function usePaymentNotifications(userId: string | undefined) {
       })),
     );
     setLoading(false);
-  }, [userId]);
+  }, [userId, sessionId]);
 
   useEffect(() => {
     // eslint-disable-next-line react-hooks/set-state-in-effect

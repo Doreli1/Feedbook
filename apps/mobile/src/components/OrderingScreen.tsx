@@ -3,6 +3,8 @@ import { Animated, View, type ViewInstance } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useRouter } from 'expo-router';
 import { AccountScreen } from './account/AccountScreen';
+import { useAccountItems } from './account/useAccountItems';
+import { useSessionParticipants } from './account/useSessionParticipants';
 import { AvailabilityNoticeBanner, type AvailabilityNotice } from './AvailabilityNoticeBanner';
 import { BillSummaryModal } from '../../app/bill-summary';
 import { BurgerSideMenuPanel } from './BurgerSideMenu';
@@ -64,6 +66,20 @@ export function OrderingScreen() {
   const [billSummaryOpen, setBillSummaryOpen] = useState(false);
   const subAccountNumber = useTableSessionStore((s) => s.subAccountNumber);
   const sessionId = useTableSessionStore((s) => s.sessionId);
+  // One long-lived instance shared by AccountScreen and BillSummaryModal
+  // (2026-11-30, explicit user request/usability finding) — both used to run
+  // their own separate instance of these two hooks, each starting a fresh
+  // fetch/subscribe from scratch on every single mount (the account tab
+  // fully unmounts/remounts on every tab switch, same as BillSummaryModal's
+  // own open/close above) — visibly looked like the screen "rebuilding
+  // itself" each time, even though the data it settled on was always
+  // correct. This screen never unmounts for the lifetime of the ordering
+  // flow, so owning them here means re-entering either screen shows
+  // already-fresh data instantly, with no refetch flash, and only one real
+  // Realtime subscription for this session's participants/items instead of
+  // up to two running in parallel.
+  const { items: accountItems } = useAccountItems(sessionId);
+  const { participants: accountParticipants, refresh: refreshAccountParticipants } = useSessionParticipants(sessionId);
   const participantId = useTableSessionStore((s) => s.participantId);
   const restaurantId = useTableSessionStore((s) => s.restaurantId);
   const isBarTable = useTableSessionStore((s) => s.tableType === 'bar');
@@ -203,7 +219,9 @@ export function OrderingScreen() {
           />
         )}
         {activeTab === 'orders' && <OrderTracker focusRequest={orderFocus} onFocusHandled={() => setOrderFocus(null)} />}
-        {activeTab === 'account' && <AccountScreen onRequestBillSummary={() => setBillSummaryOpen(true)} />}
+        {activeTab === 'account' && (
+          <AccountScreen onRequestBillSummary={() => setBillSummaryOpen(true)} participants={accountParticipants} items={accountItems} />
+        )}
       </Animated.View>
 
       <BurgerSideMenuPanel topOffset={chromeBottom} />
@@ -263,7 +281,14 @@ export function OrderingScreen() {
         onDismiss={handleSessionClosedDismiss}
       />
 
-      {billSummaryOpen && <BillSummaryModal onClose={() => setBillSummaryOpen(false)} />}
+      {billSummaryOpen && (
+        <BillSummaryModal
+          onClose={() => setBillSummaryOpen(false)}
+          participants={accountParticipants}
+          items={accountItems}
+          refreshParticipants={refreshAccountParticipants}
+        />
+      )}
     </View>
   );
 }

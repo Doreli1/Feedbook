@@ -10,6 +10,29 @@ import { useTableSessionStore } from '../lib/tableSessionStore';
 import { formatCountdown, useCountdownSeconds } from '../lib/useCountdownSeconds';
 import { colors } from '../theme';
 
+type Gender = 'male' | 'female' | null;
+
+// Real feature (2026-11-30, explicit user request): this dialog's own
+// message names two different people — the reader ("you") and whoever sent
+// the request — and Hebrew grammar marks both for gender. It used to default
+// the reader to masculine and show a slash-notation stand-in ("מבקש/ת") for
+// the sender, since there was no real gender data to draw on; checked first
+// against Google/Facebook OAuth (the user's own suggestion) — neither
+// exposes a gender field through this app's actual sign-in flow (see
+// user_profiles.gender's own migration comment) — so this reads the new
+// self-reported field instead, with the exact same slash/masculine fallback
+// as before whenever either side hasn't set one. English's singular "they"
+// already reads naturally regardless of gender, so only Hebrew needs this.
+function buildPersonalAccountLinkRequestMessageHe(name: string, requesterGender: Gender, readerGender: Gender) {
+  const askVerb = requesterGender === 'male' ? 'מבקש' : requesterGender === 'female' ? 'מבקשת' : 'מבקש/ת';
+  const hisHer = requesterGender === 'male' ? 'שלו' : requesterGender === 'female' ? 'שלה' : 'שלו/ה';
+  const heShe = requesterGender === 'male' ? 'הוא' : requesterGender === 'female' ? 'היא' : 'הוא/היא';
+  const payVerb = requesterGender === 'male' ? 'ישלם' : requesterGender === 'female' ? 'תשלם' : 'ישלם/תשלם';
+  const withHimHer = requesterGender === 'male' ? 'איתו' : requesterGender === 'female' ? 'איתה' : 'איתו/ה';
+  const splitVerb = readerGender === 'female' ? 'תתחלקי' : 'תתחלק';
+  return `${name} ${askVerb} להוסיף אותך לחשבון האישי ${hisHer}, כך ש${heShe} ${payVerb} עבורך (או ש${splitVerb} ${withHimHer} שווה בשווה). לאשר?`;
+}
+
 // Real consent-flow feature (2026-11-17, explicit request) — mounted once at
 // the root (app/_layout.tsx), not on any one screen: a personal-account link
 // request, or a friend's payment closing this diner's own account for them,
@@ -21,7 +44,7 @@ import { colors } from '../theme';
 // — this just derives "my own" row from it, wherever it's rendered.
 export function GlobalBillingLinkListener() {
   const router = useRouter();
-  const { t } = useI18n();
+  const { t, lang } = useI18n();
   const sessionId = useTableSessionStore((s) => s.sessionId);
   const participantId = useTableSessionStore((s) => s.participantId);
   const suppressGlobalPaidNotice = useTableSessionStore((s) => s.suppressGlobalPaidNotice);
@@ -123,9 +146,28 @@ export function GlobalBillingLinkListener() {
             )}
             <Text className="mb-2 text-center text-lg font-bold text-[#1B2430]">{t('personalAccountLinkRequestTitle')}</Text>
             <Text className="mb-5 text-center text-sm leading-5 text-[#6E6A61]">
-              {t('personalAccountLinkRequestMessage').replace('{name}', requester?.displayName ?? '')}
+              {lang === 'he'
+                ? buildPersonalAccountLinkRequestMessageHe(requester?.displayName ?? '', requester?.gender ?? null, me?.gender ?? null)
+                : t('personalAccountLinkRequestMessage').replace('{name}', requester?.displayName ?? '')}
             </Text>
+            {/* Real request (2026-11-30): confirm (אשר) on the physical left,
+                decline (סרב) on the physical right — swapped from JSX/visual
+                order before this. This row intentionally uses plain
+                `flex-row`, not visualRowDirection(isRTL) (see that
+                function's own comment on why it resolves to 'row-reverse' in
+                this app) — under the stuck-LTR native engine, plain
+                `flex-row` lays children out left-to-right in JSX order, so
+                physical position is swapped by reordering the JSX below,
+                not by touching flexDirection. */}
             <View className="w-full flex-row" style={{ gap: 10 }}>
+              <Pressable
+                onPress={() => void handleRespond('approve')}
+                disabled={responding}
+                className="flex-1 items-center rounded-lg py-3"
+                style={{ backgroundColor: colors.royalBlue, opacity: responding ? 0.6 : 1 }}
+              >
+                <Text className="font-semibold text-white">{t('personalAccountLinkApproveButton')}</Text>
+              </Pressable>
               <Pressable
                 onPress={() => void handleRespond('decline')}
                 disabled={responding}
@@ -135,14 +177,6 @@ export function GlobalBillingLinkListener() {
                 <Text className="font-semibold" style={{ color: colors.danger }}>
                   {t('personalAccountLinkDeclineButton')}
                 </Text>
-              </Pressable>
-              <Pressable
-                onPress={() => void handleRespond('approve')}
-                disabled={responding}
-                className="flex-1 items-center rounded-lg py-3"
-                style={{ backgroundColor: colors.royalBlue, opacity: responding ? 0.6 : 1 }}
-              >
-                <Text className="font-semibold text-white">{t('personalAccountLinkApproveButton')}</Text>
               </Pressable>
             </View>
           </View>
