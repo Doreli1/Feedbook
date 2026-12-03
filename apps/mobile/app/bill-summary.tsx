@@ -544,20 +544,19 @@ export function BillSummaryModal({
   // out to 3₪ (5% of 60) instead of the diner's own intended 6.5₪ (5% of
   // 130), and the restaurant's own tip records only ever reflected one
   // diner's personal slice, never the pair's real combined total.
-  // Narrowed the same day (second user report): this only matters while the
-  // active payer is covering the FULL combined bill — under the default
-  // 'even' split, each member only ever pays their own even share, so the
-  // tip is always computed from THAT diner's own personal subtotal. Never
-  // true for a dependent — they never pay "full for everyone" themselves
-  // (see ownerCoversInFull's own comment above, where they instead get an
-  // end-visit flow with no tip at all).
-  // Originally an explicit choice between the two bases (2026-11-25), with
-  // its own toggle UI right above the tip chips — removed per explicit
-  // request (2026-11-30): once the owner picks "תשלום מלא עליי" they're
-  // unambiguously covering the whole combined bill, so the tip (percent or
-  // manual amount) is now always computed from that same combined total,
-  // with nothing left to choose.
-  const tipBaseAmount = !isDependent && hasGroup && splitMode === 'full' ? combinedSubtotal : subtotal;
+  // Narrowed the same day (second user report), then REVERSED a week later
+  // (2026-12-03, explicit user report): this was narrowed to "full" mode
+  // only, on the reasoning that under 'even' split each member only pays
+  // their own even share, so the tip should track that diner's own personal
+  // subtotal. Live testing showed that reasoning was wrong — a diner who
+  // added a friend and chose even split still intuitively expects the tip
+  // to track the whole table's spending (e.g. 5% of a combined ₪173.50, not
+  // 5% of just their own ₪90 slice), and BOTH diners contributing an equal
+  // tip is exactly the point of an even split in the first place. The tip
+  // base is a combined-group concept again, now for 'even' too — myTipShare
+  // below is what actually divides the resulting tip fairly, mirroring how
+  // myShareOfCombined already divides the food itself.
+  const tipBaseAmount = hasGroup ? combinedSubtotal : subtotal;
   // Free-amount floor (2026-11-10, explicit request): a diner who wants to
   // name their own amount still has to mean it as a real tip, not a token
   // few agorot — 5% of the chosen tip base, the same floor the percent chips
@@ -579,7 +578,18 @@ export function BillSummaryModal({
   // comment above), applied uniformly to both the percent and custom-amount
   // paths.
   const tipAmount = roundTipAmount(rawTipAmount);
-  const total = amountIOwe + tipAmount;
+  // Real feature (2026-12-03, explicit user request — "שניהם צריכים גם לתת
+  // טיפ שווה"): under even split, the chosen tipAmount is the WHOLE group's
+  // tip (now based on the combined total, see tipBaseAmount's own comment) —
+  // this diner's own real contribution toward it is their even slice, same
+  // divisor as myShareOfCombined already uses for the food itself. 'full'
+  // mode (or no group at all) is unchanged: the active payer covers the
+  // entire tip themselves, same as before. confirm-card-payment mirrors this
+  // same per-member division server-side when recording each member's own
+  // tip_amount — this is DISPLAY-ONLY here; the server never trusts a
+  // client-computed share for money.
+  const myTipShare = hasGroup && effectiveSplitMode === 'even' ? tipAmount / combinedGroupParticipantIds.length : tipAmount;
+  const total = amountIOwe + myTipShare;
 
   // "X סועדים נתנו טיפ היום" (2026-11-10, explicit request) — real social-
   // proof count, same "real data only, hide entirely at zero" rule AND the
@@ -984,13 +994,19 @@ export function BillSummaryModal({
               </Text>
             </View>
           )}
+          {/* myTipShare, not tipAmount (2026-12-03, explicit user request) —
+              this row sits right under "Your share" (the food portion), so
+              it shows this diner's own fair slice of the tip too, the same
+              way "Your share" already does for the food — the two rows add
+              up to this diner's own real Total below, not the whole
+              group's. */}
           {tipAmount > 0 && (
             <View className="items-center justify-between py-3.5" style={{ flexDirection: rowDirection }}>
               <Text className="text-base" style={{ color: colors.ink }}>
                 {t('billSummaryTipTitle')}
               </Text>
               <Text className="text-base font-semibold" style={{ color: colors.ink }}>
-                ₪{formatPrice(tipAmount)}
+                ₪{formatPrice(myTipShare)}
               </Text>
             </View>
           )}
@@ -1006,8 +1022,14 @@ export function BillSummaryModal({
               cash-declared tip (chargeNow), so this spells out why it's
               lower than the tip line right above it. */}
           {chargeNow !== total && (
+            // myTipShare, not tipAmount (2026-12-03) — the actual gap between
+            // this diner's own total above and chargeNow is their own tip
+            // share, not the whole group's tip (see myTipShare's own
+            // comment); the cash-delivery note elsewhere still tells whoever
+            // is physically at the table to leave the FULL tipAmount, since
+            // that's a real one-time cash handoff, not a per-diner split.
             <Text className="pb-1 text-xs" style={{ color: colors.textMuted, textAlign: physicalReadingStart(isRTL) }}>
-              {t('billSummaryTipExcludedFromChargeNote').replace('{amount}', formatPrice(tipAmount))}
+              {t('billSummaryTipExcludedFromChargeNote').replace('{amount}', formatPrice(myTipShare))}
             </Text>
           )}
           {/* 2026-11-08, explicit request — directly under the total line. */}

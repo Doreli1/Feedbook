@@ -316,27 +316,54 @@ Deno.serve(async (req) => {
   }
 
   // One share per group member (just the caller in the common solo case).
-  // 'even': the combined subtotal is divided equally across every member,
-  // tip folded only into the caller's own share. 'full': the caller's share
-  // covers everyone's combined subtotal + tip; every other member's share
-  // keeps their own real subtotal as amount_due (transparency — what they
-  // actually consumed) but amount_paid 0 (no money moved on their behalf).
-  const perShare = combinedSubtotal / allMembers.length;
+  // 'even': the combined subtotal AND the tip are both divided equally
+  // across every member, caller included — real fairness bug found live
+  // (2026-12-03, explicit user request, "שניהם צריכים גם לתת טיפ שווה"):
+  // this used to fold the WHOLE tip only into the caller's own share, so
+  // whichever member happened to tap "pay" looked (in this exact per-member
+  // record a manager would use for tip-pool reconciliation) like they'd
+  // tipped the entire amount alone, while every other member's own
+  // tip_amount recorded as 0 — the opposite of what an even split means.
+  // 'full': unchanged — the caller's share covers everyone's combined
+  // subtotal + the WHOLE tip; every other member's share keeps their own
+  // real subtotal as amount_due (transparency — what they actually
+  // consumed) but amount_paid 0 (no money moved on their behalf).
+  const perShareFood = combinedSubtotal / allMembers.length;
+  const perShareTip = tipAmount / allMembers.length;
   const shareRows = allMembers.map((member) => {
     const isCaller = member.id === participant.id;
-    if (splitMode === "full" && !isCaller) {
+    if (splitMode === "full") {
+      if (!isCaller) {
+        return {
+          payment_id: payment.id,
+          participant_id: member.id,
+          amount_due: subtotalsByParticipantId.get(member.id) ?? 0,
+          amount_paid: 0,
+          status: "paid",
+          paid_at: nowIso,
+          tip_amount: 0,
+          tip_payment_method: null,
+        };
+      }
       return {
         payment_id: payment.id,
         participant_id: member.id,
-        amount_due: subtotalsByParticipantId.get(member.id) ?? 0,
-        amount_paid: 0,
+        amount_due: amountDue,
+        amount_paid: amountDue,
         status: "paid",
         paid_at: nowIso,
-        tip_amount: 0,
-        tip_payment_method: null,
+        tip_amount: tipAmount,
+        tip_payment_method: tipAmount > 0 ? (tipGivenInCash ? "cash" : "card") : null,
       };
     }
-    const amount = splitMode === "full" ? amountDue : perShare + (isCaller && !tipGivenInCash ? tipAmount : 0);
+    // even split — every member, caller included, gets an equal food share
+    // and an equal tip share. A cash-declared tip is excluded from every
+    // member's own amount_paid here, same as the caller-only case before
+    // this fix — the whole tip still has to be collected in cash from
+    // whoever is physically at the table (bill-summary.tsx's own cash note
+    // tells THEM the full tipAmount, not a per-member slice of it), it's
+    // just never charged to any card either way.
+    const amount = perShareFood + (tipGivenInCash ? 0 : perShareTip);
     return {
       payment_id: payment.id,
       participant_id: member.id,
@@ -344,8 +371,8 @@ Deno.serve(async (req) => {
       amount_paid: amount,
       status: "paid",
       paid_at: nowIso,
-      tip_amount: isCaller ? tipAmount : 0,
-      tip_payment_method: isCaller && tipAmount > 0 ? (tipGivenInCash ? "cash" : "card") : null,
+      tip_amount: perShareTip,
+      tip_payment_method: perShareTip > 0 ? (tipGivenInCash ? "cash" : "card") : null,
     };
   });
 
