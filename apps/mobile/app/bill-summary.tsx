@@ -593,7 +593,13 @@ export function BillSummaryModal({
   // same per-member division server-side when recording each member's own
   // tip_amount — this is DISPLAY-ONLY here; the server never trusts a
   // client-computed share for money.
-  const myTipShare = hasGroup && effectiveSplitMode === 'even' ? tipAmount / combinedGroupParticipantIds.length : tipAmount;
+  // Real bug found live (2026-12-04, user report): a dependent whose owner
+  // switches to 'full' AFTER this diner already chose a tip percentage (back
+  // when the account was still even-split) kept seeing that stale tip amount
+  // in the breakdown/Total below, even though ownerCoversInFull already
+  // zeroes amountIOwe and hides this diner's own tip-choice card entirely —
+  // there was simply no payment action left for them to take, tip included.
+  const myTipShare = ownerCoversInFull ? 0 : hasGroup && effectiveSplitMode === 'even' ? tipAmount / combinedGroupParticipantIds.length : tipAmount;
   const total = amountIOwe + myTipShare;
 
   // "X סועדים נתנו טיפ היום" (2026-11-10, explicit request) — real social-
