@@ -386,7 +386,12 @@ export function BillSummaryModal({
   // change, so this doesn't re-fire every second while it sits at 0), and
   // only while there's still something to cancel.
   useEffect(() => {
+    // Triggers a real external action (the link-personal-account-members
+    // call) in response to the countdown's own expiry — handleCancelPendingRequests
+    // sets linkingFriends synchronously only as the start of that call's own
+    // loading-flag convention, not as derived render state.
     if (pendingRequestCountdown === 0 && hasPendingRequest) {
+      // eslint-disable-next-line react-hooks/set-state-in-effect
       handleCancelPendingRequests();
     }
   }, [pendingRequestCountdown, hasPendingRequest]);

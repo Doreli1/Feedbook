@@ -13,6 +13,10 @@ export function useCountdownSeconds(fromIso: string | null, totalSeconds: number
 
   useEffect(() => {
     if (!fromIso) {
+      // Resetting to the "no countdown running" state alongside tearing
+      // down the interval below — part of synchronizing with the timer
+      // (an external system), not derived render-time state.
+      // eslint-disable-next-line react-hooks/set-state-in-effect
       setRemaining(null);
       return;
     }

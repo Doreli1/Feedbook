@@ -28,12 +28,27 @@ overrides:
   brace-expansion@>=4.0.0 <5.0.11: ^5.0.11
   brace-expansion@>=4.0.0 <5.0.12: ^5.0.12
   compression@<1.8.2: ^1.8.2
+  # CI's pnpm audit job found these five 2026-12-03 — all transitive, deep
+  # inside Expo's own CLI/Metro toolchain (dev-time only, never shipped to a
+  # diner's device), with a real patched release available for each.
+  cross-spawn@<7.1.0: ^7.1.0
   decode-uri-component@<=0.4.2: ^0.5.0
+  node-forge@<1.4.1: ^1.4.1
   postcss-selector-parser@<7.1.6: ^7.1.6
   rollup: "npm:@rollup/wasm-node@4.63.1"
   shell-quote@>=1.8.4 <1.11.0: ^1.11.0
   source-map-js@>=1.0.0 <1.2.2: ^1.2.2
   uuid@<11.1.1: ^11.1.1
+  ws@>=7.0.0 <7.5.14: ^7.5.14
+  ws@>=8.0.0 <8.23.0: ^8.23.0
+  # zod's fix only landed in a new major (3.25.76 → 4.6.6+). Our own code
+  # never imports zod directly (packages/types' Zod schema layer is still
+  # unbuilt) — the only consumer is Expo CLI's own internal use of it, a
+  # dev-time tool CI never actually invokes (no `expo` command runs in CI),
+  # so a major-version override here can't break CI even if Expo's CLI
+  # behaves differently against v4. Verified expo CLI commands still run
+  # fine locally against this override (2026-12-03).
+  zod@<4.6.6: ^4.6.6
 minimumReleaseAgeExclude:
   - '@expo/cli@57.0.23 || 58.1.16'
   - '@expo/metro-file-map@57.0.3'

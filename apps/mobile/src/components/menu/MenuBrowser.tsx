@@ -3625,7 +3625,12 @@ export function MenuBrowser({
   // back once they've navigated to a tab that's since become available
   // again — it only ever corrects a selection that's no longer orderable.
   useEffect(() => {
+    // Corrects the user's own tab selection only when live availability
+    // (realtime/poll-driven, not a prop derived from section itself) makes
+    // it stale — not plain derived state, so it can't be computed inline
+    // during render without re-deriving section from its own prior value.
     if (section === 'food' && foodTabDisabled && !drinkTabDisabled) {
+      // eslint-disable-next-line react-hooks/set-state-in-effect
       setSection('drink');
     } else if (section === 'drink' && drinkTabDisabled && !foodTabDisabled) {
       setSection('food');
@@ -3641,6 +3646,10 @@ export function MenuBrowser({
   // restaurant goes inactive, so the content area below can always render
   // the plain empty state instead of either the dish list or FilterSortBar.
   useEffect(() => {
+    // Kicks the diner out of whatever category they're already browsing —
+    // corrects existing navigation state in response to a live availability
+    // change, same reasoning as the section-tab correction above.
+    // eslint-disable-next-line react-hooks/set-state-in-effect
     if (restaurantBlocksEverything) setCategoryId(null);
   }, [restaurantBlocksEverything]);
 

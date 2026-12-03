@@ -62,6 +62,9 @@ export function useOrderingAvailability(restaurantId: string | null, isBarTable:
   }, [restaurantId, isBarTable]);
 
   useEffect(() => {
+    // Initial fetch on mount/restaurantId change — refresh() sets state only
+    // after its own await resolves, not synchronously in this effect body.
+    // eslint-disable-next-line react-hooks/set-state-in-effect
     void refresh();
   }, [refresh]);
 
