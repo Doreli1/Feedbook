@@ -1358,7 +1358,9 @@ export function BillSummaryModal({
                 <View className="w-full items-start" style={{ flexDirection: rowDirection, gap: 6 }}>
                   <Ionicons name="alert-circle" size={18} color="#38BDF8" style={{ marginTop: 1 }} />
                   <Text className="flex-1 text-xs leading-4" style={{ color: '#1B2430', textAlign: physicalReadingStart(isRTL) }}>
-                    {t('billSummaryOwnerCoversInFullMessage').replace('{name}', ownerParticipant?.displayName ?? '')}
+                    {t('billSummaryOwnerCoversInFullMessage')
+                      .replace('{name}', ownerParticipant?.displayName ?? '')
+                      .replace('{chooseVerb}', ownerParticipant?.gender === 'male' ? 'בחר' : ownerParticipant?.gender === 'female' ? 'בחרה' : 'בחר/ה')}
                   </Text>
                 </View>
               </View>

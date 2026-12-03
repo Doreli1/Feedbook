@@ -605,7 +605,11 @@ const translations = {
     // method, a "בצעו תשלום" button) for a bill that isn't theirs to settle
     // anymore — same notice styling as billSummaryPendingRequestBlocksPaymentMessage,
     // shown instead of the whole tip/payment section once ownerCoversInFull.
-    billSummaryOwnerCoversInFullMessage: '{name} בחר/ה לשלם את החשבון המשותף במלואו — אין צורך שתשלמו דבר. אם תרצו לשלם בעצמכם, אפשר לבטל ולשלם רק את החלק שלכם.',
+    // {chooseVerb} gendered ("בחר"/"בחרה"/"בחר/ה") from the owner's own real
+    // gender when set (2026-12-04, explicit user report — this message never
+    // got the same gendering billSummaryOwnerAddingMemberBlocksPaymentMessage
+    // already has) — see this screen's own replace() call.
+    billSummaryOwnerCoversInFullMessage: '{name} {chooseVerb} לשלם את החשבון המשותף במלואו — אין צורך שתשלמו דבר. אם תרצו לשלם בעצמכם, אפשר לבטל ולשלם רק את החלק שלכם.',
     // Warm floor message for the free-amount field (2026-11-10, explicit
     // request: friendly tone, not a scolding error) — shown only once the
     // diner has typed something below 5% of their own subtotal. {amount}
