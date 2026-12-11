@@ -7,6 +7,7 @@ import { StatusBar } from 'expo-status-bar';
 import { useFonts, Baloo2_700Bold } from '@expo-google-fonts/baloo-2';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { GlobalBillingLinkListener } from '../src/components/GlobalBillingLinkListener';
+import { GlobalItemShareListener } from '../src/components/GlobalItemShareListener';
 import { getPersistedLang, I18nProvider } from '../src/lib/i18n';
 import { supabase } from '../src/lib/supabase';
 import { colors } from '../src/theme';
@@ -156,6 +157,9 @@ export default function RootLayout() {
             component's own comment for why this lives here and not on any
             one screen. */}
         <GlobalBillingLinkListener />
+        {/* "Split this item with table-mates" (2026-12-03) — same
+            screen-independent reasoning as the listener above. */}
+        <GlobalItemShareListener />
       </I18nProvider>
     </SafeAreaProvider>
   );

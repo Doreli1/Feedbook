@@ -306,11 +306,32 @@ function ParticipantItemTable({
                   <td className={`px-3 py-2 ${isCancelled ? 'text-muted-foreground line-through' : 'text-ink'}`}>
                     {item.dishName}
                     {item.sizeOptionName && <span className="text-muted-foreground"> ({item.sizeOptionName})</span>}
+                    {/* "Split this item with table-mates" sync (2026-12-10)
+                        — only ever set on the ORDERER's own row, once
+                        resolved with >=1 real acceptance. Account/ticket
+                        numbers only, same as the rest of this surface. */}
+                    {item.sharedWithDisplayNumbers && (
+                      <div className="text-xs text-muted-foreground">
+                        {t('accountsSharedWithLabel').replace('{numbers}', item.sharedWithDisplayNumbers.join(', '))}
+                      </div>
+                    )}
                   </td>
                   <td className="px-3 py-2 text-ink">{item.quantity}</td>
                   <td className="px-3 py-2 text-ink">₪{formatAmount(item.unitPrice)}</td>
                   <td className={`px-3 py-2 font-medium ${isCancelled ? 'text-danger' : 'text-ink'}`}>
-                    {isCancelled ? formatCancelledAmount(lineTotal) : `₪${formatAmount(lineTotal)}`}
+                    {/* Struck-through full + bold prorated (2026-12-10) —
+                        same treatment mobile's own AccountScreen.tsx
+                        already ships for a resolved share. */}
+                    {!isCancelled && item.proratedAmount !== null ? (
+                      <>
+                        <div className="text-xs text-muted-foreground line-through">₪{formatAmount(lineTotal)}</div>
+                        <div>₪{formatAmount(item.proratedAmount)}</div>
+                      </>
+                    ) : isCancelled ? (
+                      formatCancelledAmount(lineTotal)
+                    ) : (
+                      `₪${formatAmount(lineTotal)}`
+                    )}
                   </td>
                   <td className="px-3 py-2">
                     <ItemStatusBadge status={item.status} />
@@ -347,6 +368,29 @@ function ParticipantItemTable({
               </Fragment>
             );
           })}
+          {/* Synthetic rows (2026-12-10) — a dish someone ELSE ordered that
+              this diner accepted into never appears in participant.items
+              (that array is built straight from order_items.participant_id,
+              always the orderer's own) — see AcceptedSharedItem's own
+              comment in useAccounts.ts. Never independently cancellable
+              from here (it isn't this diner's own order_item), so no
+              action/status cell. */}
+          {participant.acceptedSharedItems.map((shared) => (
+            <tr key={shared.id} className="border-b border-border bg-background/40 last:border-b-0">
+              <td className="px-3 py-2 text-ink">
+                {shared.dishName}
+                <div className="text-xs text-muted-foreground">{t('accountsOrderedByLabel').replace('{number}', shared.orderedByDisplayNumber)}</div>
+              </td>
+              <td className="px-3 py-2 text-muted-foreground">—</td>
+              <td className="px-3 py-2 text-muted-foreground">—</td>
+              <td className="px-3 py-2 font-medium text-ink">
+                <span className="text-xs text-muted-foreground">{t('accountsYourShareLabel')}: </span>₪{formatAmount(shared.myShare)}
+              </td>
+              <td className="px-3 py-2 text-muted-foreground">—</td>
+              <td className="px-3 py-2 text-muted-foreground">—</td>
+              {!sessionClosed && <td className="px-3 py-2" />}
+            </tr>
+          ))}
         </tbody>
       </table>
     </div>
@@ -391,6 +435,7 @@ function ParticipantSummaryRow({
           request/reference) — the same "trustworthy blue" the Design
           System's own intro cites as this app's inspiration. */}
       <tr className="cursor-pointer border-b border-border last:border-b-0 hover:bg-[#F2F9FE]" onClick={onToggle}>
+        <td className="px-3 py-2 text-sm text-ink">{participant.displayName ?? '—'}</td>
         <td className="px-3 py-2 text-sm font-bold text-ink">
           {isBar ? t('accountsBarTicketLabel') : t('accountsSubAccountLabel')} {participant.displayNumber}
         </td>
@@ -428,7 +473,7 @@ function ParticipantSummaryRow({
               deepest level (orders/event journal per diner) stays legible
               against the level-2 panel it sits inside instead of matching
               it exactly. */}
-          <td colSpan={6} className="bg-surface-2 p-3" onClick={(e) => e.stopPropagation()}>
+          <td colSpan={7} className="bg-surface-2 p-3" onClick={(e) => e.stopPropagation()}>
             <div className="mb-3 flex gap-1 border-b border-border">
               {/* Same hover/selection treatment as every other tab pair in
                   this module (border-accent bg-accent-soft selected). */}
@@ -584,6 +629,12 @@ function AccountDetailPanel({
         <table className="w-full text-sm">
           <thead>
             <tr className="border-b border-border bg-[#002D86]">
+              {/* Diner name column (2026-12-10, explicit user request) —
+                  the FIRST column now, account/ticket number pushed one
+                  over. See AccountParticipant.displayName's own comment in
+                  useAccounts.ts for why this is the one place on this
+                  surface that reads user_profiles at all. */}
+              <th className="px-3 py-2 text-start text-sm font-bold text-white">{t('accountsColumnDinerName')}</th>
               <th className="px-3 py-2 text-start text-sm font-bold text-white">{t('accountsColumnPersonalAccountId')}</th>
               <th className="px-3 py-2 text-start text-sm font-bold text-white">{t('accountsColumnPaymentShare')}</th>
               <th className="px-3 py-2 text-start text-sm font-bold text-white">{t('accountsColumnTip')}</th>
@@ -604,7 +655,7 @@ function AccountDetailPanel({
                 (spanning all 6 columns) makes the boundary unambiguous. */}
             {row.participants.length === 0 ? (
               <tr>
-                <td colSpan={6} className="px-3 py-4 text-center text-sm text-muted-foreground">
+                <td colSpan={7} className="px-3 py-4 text-center text-sm text-muted-foreground">
                   {t('accountsNoParticipantsYet')}
                 </td>
               </tr>

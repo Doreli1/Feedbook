@@ -6,17 +6,59 @@ import { Ionicons } from '@expo/vector-icons';
 import { CallWaiterInlineTrigger } from '../CallWaiterButton';
 import { ConfirmModal } from '../ConfirmModal';
 import { ErrorModal } from '../ErrorModal';
+import { ShareDishIcon } from '../ShareDishIcon';
 import { useI18n, visualRowDirection, physicalReadingStart, physicalReadingEnd } from '../../lib/i18n';
 import { formatPrice } from '../../lib/formatPrice';
 import { supabase } from '../../lib/supabase';
 import { extractFunctionErrorCode } from '../../lib/functionError';
+import { computeEffectiveAmountComponents, computeEffectiveAmountDue } from '../../lib/itemShareMath';
+import { formatCountdown, useCountdownSeconds } from '../../lib/useCountdownSeconds';
 import { useTableSessionStore } from '../../lib/tableSessionStore';
 import { colors } from '../../theme';
 import type { AccountItem } from './useAccountItems';
+import type { ItemShareRequest } from './useItemShares';
 import type { SessionParticipant } from './useSessionParticipants';
 import { EndVisitReasonModal } from './EndVisitReasonModal';
+import { ItemSharePickerModal } from './ItemSharePickerModal';
 
 type AccountSubTab = 'general' | 'personal';
+
+// "Split this item with table-mates" (2026-12-03/06/07) — one dish row of
+// the consolidated shared-items section (AccountScreen's own
+// sharedOrdererGroups memo, below). Invitee-only (2026-12-06, explicit user
+// request): the orderer's own side of a resolved share stays represented
+// in the regular item row instead (its icon alone, green + an accepted-
+// count badge) — see shareIconState/the icon's own render below — so this
+// section and its groups exist only for the approving side's own view of
+// what they picked up.
+//
+// requestId + orderItemIds are carried per ROW, not per group (2026-12-07,
+// explicit follow-up request: "גם אם יש פיצול... הכל יוצג בתוך תבנית קיבוץ
+// אחת שלצד כל מנה יש אפשרות לבטל ספציפית אותה") — a per-dish split (see
+// respond-to-item-share's own resolveScopedRequest) can leave two dishes
+// shared by the SAME orderer sitting on two different underlying request
+// rows even though, from this diner's own point of view, nothing about
+// either one changed; grouping by orderer here (not by request) re-merges
+// them back into one card regardless, and each row's own requestId/
+// orderItemIds is exactly what its own cancel button needs to withdraw
+// from THAT dish alone (respond-to-item-share's 'cancel' splits further
+// itself if this dish is still bundled with another one the diner HASN'T
+// touched here).
+interface SharedDishRow {
+  requestId: string;
+  orderItemIds: string[];
+  dishName: string;
+  quantity: number;
+  unitPrice: number;
+  lineTotal: number;
+  myShare: number;
+}
+
+interface SharedOrdererGroup {
+  ordererParticipantId: string;
+  otherLabel: string;
+  dishRows: SharedDishRow[];
+}
 
 // Not Number.toLocaleString() — Hermes' grouping/locale behavior isn't
 // guaranteed consistent across devices, and this only ever needs one fixed
@@ -260,6 +302,16 @@ interface MergedAccountItem {
   // so they necessarily share the same discountPercent too; nothing to
   // reconcile across items within one bucket.
   discountPercent: number | null;
+  kind: 'dish' | 'addon';
+  // Every real order_items.id folded into this bucket (2026-12-03, "split
+  // this item with table-mates") — only meaningful for kind:'dish' (an
+  // 'addon' row's own AccountItem.id is a synthetic composite string, never
+  // a real order_items id, so sharing isn't offered for it; see
+  // itemShareMath.ts's own comment on this same limitation). Lets the share
+  // icon propose/look up a share across every underlying row this merged
+  // display row actually represents, not just the one whose id happened to
+  // open the bucket.
+  orderItemIds: string[];
 }
 
 // Real request (2026-11-29): a dish ordered more than once (even across
@@ -282,6 +334,7 @@ function mergeAccountItems(items: AccountItem[]): MergedAccountItem[] {
     const existing = merged.get(key);
     if (existing) {
       existing.quantity += item.quantity;
+      if (item.kind === 'dish') existing.orderItemIds.push(item.id);
     } else {
       merged.set(key, {
         id: item.id,
@@ -290,10 +343,53 @@ function mergeAccountItems(items: AccountItem[]): MergedAccountItem[] {
         quantity: item.quantity,
         unitPrice: item.unitPrice,
         discountPercent: item.discountPercent,
+        kind: item.kind,
+        orderItemIds: item.kind === 'dish' ? [item.id] : [],
       });
     }
   }
   return [...merged.values()];
+}
+
+// Any one of a merged row's underlying order_items ids resolves the same
+// share request in practice (propose-item-share always submits a merged
+// row's whole orderItemIds bucket together as one request) — first match
+// wins rather than requiring every id to agree, so a row stays usable even
+// if a future edit ever lets only part of a bucket be shared.
+function requestForMergedItem(item: MergedAccountItem, requestByOrderItemId: Map<string, ItemShareRequest>): ItemShareRequest | null {
+  for (const orderItemId of item.orderItemIds) {
+    const request = requestByOrderItemId.get(orderItemId);
+    if (request) return request;
+  }
+  return null;
+}
+
+// Real bug found live (2026-12-06, user report): the icon stayed the same
+// "has a request" blue regardless of HOW a request resolved — including a
+// request every invitee declined (or that auto-expired as a decline before
+// anyone responded), which left the orderer's own icon looking identically
+// "shared" even though nobody actually accepted anything and the item is,
+// in every real sense, back to being fully their own again — propose-item-
+// share's own ITEM_ALREADY_SHARED check already treats exactly this case as
+// free to re-share, the icon just never reflected that. 'pending' (still
+// awaiting a response) and 'shared' (resolved with a real acceptance) are
+// now visually distinct too, not collapsed into one blue state.
+function shareIconState(request: ItemShareRequest | null): 'none' | 'pending' | 'shared' {
+  if (!request) return 'none';
+  if (request.status === 'pending') return 'pending';
+  return request.invites.some((invite) => invite.status === 'accepted') ? 'shared' : 'none';
+}
+
+// "Select several dishes, one combined request" (2026-12-06, explicit user
+// choice — see ItemSharePickerModal's own comment) — the label shown above
+// the people-picker, same join-up-to-2-names-else-count shape as
+// GlobalItemShareListener.tsx's own itemsLabel (that one reads dish names
+// off AccountItem by id; this one already has them on the merged rows
+// themselves, so no lookup is needed).
+function selectionLabel(items: MergedAccountItem[], t: (key: 'itemShareMultipleItemsLabel') => string): string {
+  const names = items.map((item) => item.dishName);
+  if (names.length <= 2) return names.join(', ');
+  return t('itemShareMultipleItemsLabel').replace('{count}', String(names.length));
 }
 
 // Real request (2026-11-29): a discount badge was tried here (pricetag icon
@@ -306,11 +402,84 @@ function mergeAccountItems(items: AccountItem[]): MergedAccountItem[] {
 // display could still read from, not something worth unwinding along with
 // the badge component itself.
 
-function AccountItemsTable({ scope, items, participants }: { scope: AccountSubTab; items: AccountItem[]; participants: SessionParticipant[] }) {
+function AccountItemsTable({
+  scope,
+  items,
+  participants,
+  sessionId,
+  viewerParticipantId,
+  itemShareRequestByOrderItemId,
+  sharingItemIds,
+  onToggleSharing,
+}: {
+  scope: AccountSubTab;
+  items: AccountItem[];
+  participants: SessionParticipant[];
+  sessionId: string | null;
+  viewerParticipantId: string | null;
+  itemShareRequestByOrderItemId: Map<string, ItemShareRequest>;
+  // "Make the pending-selection bar impossible to miss" (2026-12-07,
+  // explicit user request: selecting dishes to share didn't make it obvious
+  // a confirm bar had appeared below the table, requiring a scroll to find
+  // it). Lifted up to AccountScreen so that bar can render as a true
+  // sibling of this screen's own ScrollView — RN's position:'absolute'
+  // does not escape a ScrollView's scroll transform when nested as a
+  // child, so a sibling of the ScrollView is the only way to pin it to the
+  // screen regardless of scroll position, matching this screen's own
+  // existing fixed bottom pay panel. This table only still owns the icon's
+  // own onPress (toggling selection) and its visual 'selected' tint.
+  sharingItemIds: Set<string>;
+  onToggleSharing: (itemId: string) => void;
+}) {
   const { t, isRTL } = useI18n();
   const rowDirection = visualRowDirection(isRTL);
   const participantById = useMemo(() => new Map(participants.map((p) => [p.participantId, p])), [participants]);
   const mergedItems = useMemo(() => mergeAccountItems(items), [items]);
+  const [statusPopoverItem, setStatusPopoverItem] = useState<MergedAccountItem | null>(null);
+  // "ניהול שיתוף" (2026-12-06, explicit user request): tapping the orderer's
+  // own ACTIVE ('shared') icon now opens the same table-mates picker the
+  // propose flow uses (ItemSharePickerModal, mode="edit"), pre-checked for
+  // whoever already accepted, instead of the read-only status popover below
+  // — see that modal's own comment for why unchecking someone there calls
+  // respond-to-item-share's new 'remove_invitees' action, not a brand new
+  // propose-item-share call. 'pending' still opens statusPopoverItem below,
+  // unchanged.
+  const [editingShareItem, setEditingShareItem] = useState<MergedAccountItem | null>(null);
+  // "Split this item with table-mates" — orderer-side cancel for a still-
+  // pending request (2026-12-06, explicit user report: "to differ from the
+  // add-member-to-personal-account feature, the sender side doesn't show an
+  // option to cancel the request if they changed their mind, under a
+  // proper '!' notice"). The item is ALWAYS the viewer's own here — this
+  // popover only ever opens from an item row the viewer themselves ordered
+  // (see the icon's own ownership check below) — so whoever can open it is
+  // always the request's orderer, no extra role check needed.
+  const [cancellingShareRequest, setCancellingShareRequest] = useState(false);
+  const [cancelShareErrorMessage, setCancelShareErrorMessage] = useState<string | null>(null);
+  const popoverRequest = statusPopoverItem ? requestForMergedItem(statusPopoverItem, itemShareRequestByOrderItemId) : null;
+  const popoverIsPending = popoverRequest?.status === 'pending';
+  // Same 1-minute countdown as every other pending-request notice in this
+  // app (billSummaryPendingRequestBlocksPaymentMessage,
+  // GlobalBillingLinkListener) — hook called unconditionally every render
+  // regardless of whether the popover is actually open (React's rules of
+  // hooks), fed null (renders nothing) whenever there's no pending request
+  // to count down.
+  const popoverCountdown = useCountdownSeconds(popoverIsPending ? (popoverRequest?.createdAt ?? null) : null, 60);
+
+  async function handleCancelMyShareRequest() {
+    if (!popoverRequest || !sessionId || cancellingShareRequest) return;
+    setCancellingShareRequest(true);
+    const { error } = await supabase.functions.invoke('respond-to-item-share', {
+      body: { session_id: sessionId, share_request_id: popoverRequest.id, action: 'cancel' },
+    });
+    setCancellingShareRequest(false);
+    setStatusPopoverItem(null);
+    if (error) {
+      setCancelShareErrorMessage(t('sharedItemsCancelFailedMessage'));
+    }
+    // On success the realtime update on item_share_invites/item_share_requests
+    // flips this item's own shareIconState back to 'none' — no local state
+    // to flip here.
+  }
 
   // Its own card now (2026-10-10, user request) — rounded/bordered/white,
   // matching the info-strip card above it, instead of sitting bare on the
@@ -320,6 +489,7 @@ function AccountItemsTable({ scope, items, participants }: { scope: AccountSubTa
   // px-4 (rather than one shared padded wrapper) so the header's background
   // spans the card's full width, flush to its rounded corners.
   return (
+    <>
     <View className="overflow-hidden rounded-xl bg-white" style={{ borderColor: colors.border, borderWidth: 1 }}>
       {items.length === 0 ? (
         <View className="items-center px-6 py-10">
@@ -328,31 +498,6 @@ function AccountItemsTable({ scope, items, participants }: { scope: AccountSubTa
       ) : (
         <>
           <View className="border-b px-4 py-2" style={{ flexDirection: rowDirection, borderColor: colors.border, backgroundColor: '#E6E6E6' }}>
-            {scope === 'personal' && (
-              // Fixed numeric width + flexShrink:0 via style, not the w-20
-              // className — guarantees this column is really 80px and never
-              // shrinks, matching the avatar wrapper below exactly. The
-              // content inside this box really was centered all along (the
-              // 2026-11-10 red-border diagnostic confirmed it) — the "leans
-              // left" read was the column itself sitting flush against
-              // "תיאור" with zero gap (no column gap is set on this row at
-              // all) while the OUTER side keeps the row's own 16px px-4
-              // padding, an asymmetry only this narrow a column made
-              // noticeable. marginLeft (physical, matching this column's
-              // own physical-left side — the one touching "תיאור") adds
-              // that same breathing room on the inner side instead.
-              // Narrowed 80→64 (2026-11-29, explicit user request) — frees up
-              // room for the description column's own content (the discount
-              // badge beside a dish name was getting cramped) — still wide
-              // enough for this header label and the bigger avatar+name cell
-              // below it.
-              <Text
-                className="text-[11px] font-bold"
-                style={{ width: 64, flexShrink: 0, marginLeft: 10, textAlign: 'center', color: colors.ink }}
-              >
-                {t('accountColumnMember')}
-              </Text>
-            )}
             {/* Real bug (2026-10-28): the old comment here claimed 'left'
                 was intentional because Android auto-mirrors textAlign
                 gravity under forced RTL — but that auto-mirroring goes
@@ -364,99 +509,209 @@ function AccountItemsTable({ scope, items, participants }: { scope: AccountSubTa
                 position, even a horizontal ScrollView's own child order),
                 just manifesting on textAlign instead. Computed explicitly
                 instead, independent of that flag. */}
-            <Text className="flex-[2] text-[11px] font-bold" style={{ color: colors.ink, textAlign: physicalReadingStart(isRTL) }}>
+            <Text className="flex-[2] text-[12.5px] font-bold" style={{ color: colors.ink, textAlign: physicalReadingStart(isRTL) }}>
               {t('accountColumnDescription')}
             </Text>
-            <Text className="w-12 text-center text-[11px] font-bold" style={{ color: colors.ink }}>{t('accountColumnQuantity')}</Text>
-            {/* Shortened to "מחיר ליח'" (2026-11-10, user report): the extra
-                w-20 member column (personal tab only) narrows this flex-1
-                share enough that the full "מחיר ליחידה" wrapped to two
-                lines — adjustsFontSizeToFit was tried and rejected (same
-                report: made every header an inconsistent, too-small size).
-                A shorter label at the same fixed size the other headers
-                keep is the fix that doesn't touch layout or font size. */}
-            <Text className="flex-1 text-center text-[11px] font-bold" style={{ color: colors.ink }}>{t('accountColumnUnitPrice')}</Text>
-            <Text className="flex-1 text-center text-[11px] font-bold" style={{ color: colors.ink }}>{t('accountColumnTotalPrice')}</Text>
+            {/* Share-icon column's own empty spacer (2026-12-06, explicit
+                user request: "its own column, not sharing the description
+                column") — personal tab only, matching the fixed width of
+                the real icon column each row below renders in its place,
+                so the header stays aligned to it. No label: it's an action
+                column, not a data column. */}
+            {scope === 'personal' && <View style={{ width: 40 }} />}
+            {/* Column widths rebalanced + header text enlarged slightly
+                (2026-12-06, explicit user request, third pass — a live
+                screenshot showed the quantity column still reading as
+                cramped/asymmetric, with "מחיר ליח'" sitting wider than its
+                own short values ever need). Every data column stays on the
+                SAME flex basis so they scale together proportionally:
+                description still the dominant share (2), quantity widened
+                a touch (0.6→0.75 — still just 1-2 digits, but with a
+                little more breathing room), unit price narrowed on
+                purpose (1→0.8) specifically so its own label wraps to two
+                lines ("מחיר" / "ליח'") instead of staying on one — the
+                opposite of the 2026-11-10 fix below, now explicitly
+                wanted — freeing the width quantity just gained. Total
+                price keeps the full flex-1 share (its own values can run
+                bigger than a per-unit price). Same ratios applied to BOTH
+                the 'general' and 'personal' row branches below, since they
+                share this one header row and must stay aligned with it
+                either way. */}
+            <Text className="text-center text-[12.5px] font-bold" style={{ color: colors.ink, flex: 0.75 }}>{t('accountColumnQuantity')}</Text>
+            {/* Shortened to "מחיר ליח'" (2026-11-10, user report): the full
+                "מחיר ליחידה" used to wrap to two lines once the (now-
+                removed, 2026-12-06) member column narrowed this column's
+                share — adjustsFontSizeToFit was tried and rejected THERE
+                (same report: made every header an inconsistent, too-small
+                size). The shorter label stayed anyway — and is now,
+                2026-12-06, deliberately let wrap again (see the comment
+                above): a real two-line wrap reads fine, it was only the
+                font-shrinking that didn't. */}
+            <Text className="text-center text-[12.5px] font-bold" style={{ color: colors.ink, flex: 0.8 }}>{t('accountColumnUnitPrice')}</Text>
+            <Text className="flex-1 text-center text-[12.5px] font-bold" style={{ color: colors.ink }}>{t('accountColumnTotalPrice')}</Text>
           </View>
           {scope === 'personal' ? (
-            // Merged member-avatar "cell" (2026-11-15, explicit request —
-            // Excel-style vertical cell merge). Every row in the personal
-            // tab is this one diner's own item (visibleItems filters to
-            // participantId === the viewer, AccountScreen.tsx), so the old
-            // per-row avatar was the identical image repeated on every
-            // single line — pure noise, per the user's own screenshot. One
-            // avatar now spans the full height of the rows beside it
-            // instead: alignItems:'stretch' is this row's own default
-            // cross-axis behavior, so the avatar box naturally stretches to
-            // match the content column's total height with no explicit
-            // height math, and justifyContent:'center' centers the avatar
-            // within that stretched height. Horizontal padding moves from
-            // each row (px-4) to this outer wrapper, since the avatar is no
-            // longer part of each row's own flex layout.
-            <View style={{ flexDirection: rowDirection, paddingHorizontal: 16 }}>
-              {/* Narrowed 80→64, avatar enlarged 32→44, and the diner's own
-                  (first) name added below it (2026-11-29, explicit user
-                  request) — this column is scoped to just this one diner
-                  anyway (every row in the personal tab is their own item),
-                  so a bigger avatar + their name reads better here than the
-                  small plain circle this used to be alone. */}
-              <View style={{ width: 64, minHeight: 70, flexShrink: 0, marginLeft: 10, alignItems: 'center', justifyContent: 'center' }}>
-                {(() => {
-                  const member = participantById.get(mergedItems[0].participantId);
-                  const firstName = member?.displayName.trim().split(/\s+/)[0] || '?';
-                  return (
+            // Member avatar/name column removed (2026-12-06, explicit user
+            // request) — every row here is already this one diner's own
+            // item (visibleItems filters to participantId === the viewer,
+            // AccountScreen.tsx), so it was pure repetition; rows now match
+            // the 'general' branch's own plain px-4 row style below instead
+            // of the old avatar-plus-items split layout.
+            mergedItems.map((item, index) => {
+              // Lifted up from the icon's own IIFE below (2026-12-07,
+              // explicit user request: "the sender's own price column
+              // should already show the real, post-split amount, not just
+              // the correct total at the bottom") — both the icon's count
+              // badge and this row's own price cell need the same
+              // request/acceptedCount, so it's computed once per row
+              // instead of twice. Mirrors itemShareMath.ts's own
+              // acceptedDivisor/computeEffectiveAmountDue exactly (1 +
+              // accepted invites, still billed in full while only
+              // 'pending' — proration isn't final until resolved).
+              const request = requestForMergedItem(item, itemShareRequestByOrderItemId);
+              const state = shareIconState(request);
+              const acceptedCount = request?.invites.filter((invite) => invite.status === 'accepted').length ?? 0;
+              const rawTotal = item.unitPrice * item.quantity;
+              const proratedTotal = state === 'shared' ? Math.round((rawTotal / (1 + acceptedCount)) * 100) / 100 : rawTotal;
+              return (
+              <View
+                key={item.id}
+                className="items-center px-4 py-2.5"
+                style={{ flexDirection: rowDirection, borderColor: colors.border, borderBottomWidth: index < mergedItems.length - 1 ? 1 : 0 }}
+              >
+                <Text className="flex-[2] text-sm text-[#1B2430]" style={{ textAlign: physicalReadingStart(isRTL) }}>
+                  {item.dishName}
+                </Text>
+                {/* "Split this item with table-mates" (2026-12-03) — dish
+                    rows only (an addon's own id is synthetic, never a real
+                    order_items id, see MergedAccountItem's own comment) and
+                    only for an item the viewer themselves ordered (the
+                    orderer is the only one who can propose sharing it,
+                    propose-item-share's own ownership check). Three visual
+                    states (shareIconState, above): not shared — muted
+                    outline, including a request every invitee declined/let
+                    expire, which is exactly as re-shareable as never having
+                    tried (propose-item-share's own ITEM_ALREADY_SHARED
+                    check already treats it that way — fixed 2026-12-06
+                    after a live report that this used to stay blue);
+                    pending — info-blue, still awaiting a response; shared —
+                    filled royal blue, resolved with a real acceptance. A
+                    fourth, purely local state — selected, success-green —
+                    marks a 'none' row queued for the floating bar's own
+                    combined request (below), not yet sent. Tapping 'none'
+                    toggles that selection; tapping 'pending'/'shared' opens
+                    a read-only status popover instead (editing an
+                    in-flight/resolved request isn't supported yet).
+                    Its own fixed-width column (2026-12-06, explicit user
+                    request — "an column of its own, not sharing the
+                    description column's space"), matching the header's own
+                    same-width empty spacer above so rows stay aligned to
+                    it regardless of whether any one row actually renders
+                    an icon inside. */}
+                <View style={{ width: 40, alignItems: 'center' }}>
+                  {item.kind === 'dish' &&
+                    item.participantId === viewerParticipantId &&
+                    (() => {
+                      const selected = sharingItemIds.has(item.id);
+                      // Resolved-with-an-acceptance now reads as the SAME
+                      // green as the local "queued to share" selection tint
+                      // (2026-12-06, explicit user request: "the icon should
+                      // STAY green" — it used to switch to royalBlue once
+                      // resolved, which read as a totally different state
+                      // rather than a continuation of the same one). The
+                      // orderer's own view of an actively-shared item now
+                      // lives entirely here (this icon + the count badge
+                      // below) and in the price cell below (request/state/
+                      // acceptedCount all computed once at the row level
+                      // above) — it no longer also appears in the dedicated
+                      // shared-items section (that section is invitee-only
+                      // now, see sharedOrdererGroups' own comment).
+                      return (
+                        <Pressable
+                          onPress={() =>
+                            state === 'none'
+                              ? onToggleSharing(item.id)
+                              : state === 'shared'
+                                ? setEditingShareItem(item)
+                                : setStatusPopoverItem(item)
+                          }
+                          accessibilityLabel={t('itemShareIconAccessibilityLabel')}
+                          hitSlop={8}
+                          style={{ alignItems: 'center' }}
+                        >
+                          <View>
+                            <ShareDishIcon
+                              size={32}
+                              color={
+                                state === 'shared'
+                                  ? colors.success
+                                  : state === 'pending'
+                                    ? '#38BDF8'
+                                    : selected
+                                      ? colors.success
+                                      : colors.textMuted
+                              }
+                            />
+                            {state === 'shared' && (
+                              <View
+                                style={{
+                                  position: 'absolute',
+                                  bottom: -3,
+                                  alignSelf: 'center',
+                                  minWidth: 16,
+                                  height: 16,
+                                  borderRadius: 8,
+                                  paddingHorizontal: 3,
+                                  alignItems: 'center',
+                                  justifyContent: 'center',
+                                  backgroundColor: colors.success,
+                                }}
+                              >
+                                <Text style={{ color: '#FFFFFF', fontSize: 10, fontWeight: 'bold' }}>{acceptedCount}</Text>
+                              </View>
+                            )}
+                          </View>
+                        </Pressable>
+                      );
+                    })()}
+                </View>
+                <Text className="text-center text-sm text-[#1B2430]" style={{ flex: 0.75 }}>{item.quantity}</Text>
+                <Text className="text-center text-sm text-[#1B2430]" style={{ flex: 0.8 }} numberOfLines={1} adjustsFontSizeToFit>
+                  ₪{formatPrice(item.unitPrice)}
+                </Text>
+                {/* Real-charge price cell (2026-12-07, explicit user
+                    request): once resolved with a real acceptance, this is
+                    no longer just the raw line total — it's genuinely
+                    cheaper for the orderer now, and showing only the full
+                    price here (while the correct, prorated amount only
+                    shows up in the screen's bottom total) left the row
+                    itself silently wrong/misleading. Mirrors the invitee's
+                    own "shared items" section below, which already shows
+                    both the full price and the accepting member's own
+                    share side by side — here the two numbers stack inside
+                    the same cell instead of two columns, since this is the
+                    main table's existing narrow flex-1 slot, not a
+                    dedicated shared-items table. Unshared rows render
+                    exactly as before (a single plain Text, same markup). */}
+                <View style={{ flex: 1, alignItems: 'center' }}>
+                  {state === 'shared' ? (
                     <>
-                      {member?.photoUrl ? (
-                        <Image source={{ uri: member.photoUrl }} style={{ height: 44, width: 44, borderRadius: 22 }} />
-                      ) : (
-                        <View className="items-center justify-center" style={{ height: 44, width: 44, borderRadius: 22, backgroundColor: colors.royalBlue }}>
-                          <Text className="text-base font-bold text-white">{(member?.displayName ?? '?').charAt(0)}</Text>
-                        </View>
-                      )}
-                      <Text className="mt-1 text-[10px] text-[#6E6A61]" numberOfLines={1}>
-                        {firstName}
+                      <Text className="text-center text-[11px]" style={{ color: colors.textMuted, textDecorationLine: 'line-through' }} numberOfLines={1}>
+                        ₪{formatPrice(rawTotal)}
+                      </Text>
+                      <Text className="text-center text-sm font-bold text-[#1B2430]" numberOfLines={1} adjustsFontSizeToFit>
+                        ₪{formatPrice(proratedTotal)}
                       </Text>
                     </>
-                  );
-                })()}
+                  ) : (
+                    <Text className="text-center text-sm text-[#1B2430]" numberOfLines={1} adjustsFontSizeToFit>
+                      ₪{formatPrice(rawTotal)}
+                    </Text>
+                  )}
+                </View>
               </View>
-              <View style={{ flex: 1 }}>
-                {/* Real request (2026-11-29, second report): the earlier fix
-                    (conditional paddingVertical, keyed off mergedItems.length
-                    === 1) relied on this row's own natural content height
-                    ending up close enough to the avatar column's to look
-                    centered — too fragile to predict reliably (still looked
-                    unchanged live). A plain minHeight matching the avatar
-                    column's own (70, set alongside it above) is exact and
-                    doesn't depend on that — with only one row short of 70 on
-                    its own, this floor stretches it to match; with 2+ rows
-                    already past 70 combined (today's already-correct look),
-                    it's a no-op. */}
-                {mergedItems.map((item, index) => (
-                  <View
-                    key={item.id}
-                    className="items-center py-2.5"
-                    style={{
-                      flexDirection: rowDirection,
-                      borderColor: colors.border,
-                      borderBottomWidth: index < mergedItems.length - 1 ? 1 : 0,
-                      minHeight: mergedItems.length === 1 ? 70 : undefined,
-                    }}
-                  >
-                    <Text className="flex-[2] text-sm text-[#1B2430]" style={{ textAlign: physicalReadingStart(isRTL) }}>
-                      {item.dishName}
-                    </Text>
-                    <Text className="w-12 text-center text-sm text-[#1B2430]">{item.quantity}</Text>
-                    <Text className="flex-1 text-center text-sm text-[#1B2430]" numberOfLines={1} adjustsFontSizeToFit>
-                      ₪{formatPrice(item.unitPrice)}
-                    </Text>
-                    <Text className="flex-1 text-center text-sm text-[#1B2430]" numberOfLines={1} adjustsFontSizeToFit>
-                      ₪{formatPrice(item.unitPrice * item.quantity)}
-                    </Text>
-                  </View>
-                ))}
-              </View>
-            </View>
+              );
+            })
           ) : (
             mergedItems.map((item, index) => (
               <View
@@ -469,8 +724,8 @@ function AccountItemsTable({ scope, items, participants }: { scope: AccountSubTa
                 <Text className="flex-[2] text-sm text-[#1B2430]" style={{ textAlign: physicalReadingStart(isRTL) }}>
                   {item.dishName}
                 </Text>
-                <Text className="w-12 text-center text-sm text-[#1B2430]">{item.quantity}</Text>
-                <Text className="flex-1 text-center text-sm text-[#1B2430]" numberOfLines={1} adjustsFontSizeToFit>
+                <Text className="text-center text-sm text-[#1B2430]" style={{ flex: 0.75 }}>{item.quantity}</Text>
+                <Text className="text-center text-sm text-[#1B2430]" style={{ flex: 0.8 }} numberOfLines={1} adjustsFontSizeToFit>
                   ₪{formatPrice(item.unitPrice)}
                 </Text>
                 <Text className="flex-1 text-center text-sm text-[#1B2430]" numberOfLines={1} adjustsFontSizeToFit>
@@ -482,6 +737,131 @@ function AccountItemsTable({ scope, items, participants }: { scope: AccountSubTa
         </>
       )}
     </View>
+    {editingShareItem &&
+      sessionId &&
+      viewerParticipantId &&
+      (() => {
+        // "Each dish manages itself" (2026-12-07, explicit user request):
+        // requestForMergedItem resolves to whichever request CURRENTLY
+        // covers this dish's own order_item_ids — before any split, that's
+        // still the whole bundle's combined invite list (accurately
+        // reflecting this dish's real current state, since nothing has
+        // diverged yet); after one, it's the dish's own independent
+        // request. Either way, orderItemIds below is always just THIS
+        // dish's own ids, never the other dish(es) that may still be
+        // bundled alongside it — respond-to-item-share's own
+        // remove_invitees/add_invitees decide whether that means a split
+        // is needed, not this screen.
+        const request = requestForMergedItem(editingShareItem, itemShareRequestByOrderItemId);
+        if (!request) return null;
+        const acceptedIds = request.invites.filter((invite) => invite.status === 'accepted').map((invite) => invite.inviteeParticipantId);
+        return (
+          <ItemSharePickerModal
+            visible
+            onClose={() => setEditingShareItem(null)}
+            sessionId={sessionId}
+            orderItemIds={editingShareItem.orderItemIds}
+            itemLabel={editingShareItem.dishName}
+            participants={participants}
+            viewerParticipantId={viewerParticipantId}
+            mode="edit"
+            shareRequestId={request.id}
+            initialAcceptedParticipantIds={acceptedIds}
+          />
+        );
+      })()}
+    {/* Status view for a still-PENDING share request only now (2026-12-06 —
+        an already-resolved/'shared' request routes to the edit picker
+        above instead, see editingShareItem's own comment) — who was asked
+        and how each one has responded so far, plus the orderer's own
+        cancel (2026-12-06, explicit user report: "the sender side doesn't
+        show an option to cancel if they changed their mind, under a
+        proper '!' notice") — same alert-circle/#38BDF8/#EAF6FD/#BAE6FD "!"
+        notice recipe as bill-summary.tsx's own pending-request notice, not
+        an invented style. Once resolved, this popover is purely
+        informational again — there's nothing left here to cancel (a
+        resolved-with-accepts item already moved to the dedicated shared-
+        items section above, which has its own cancel button). */}
+    <Modal
+      visible={statusPopoverItem !== null}
+      transparent
+      statusBarTranslucent
+      navigationBarTranslucent
+      animationType="fade"
+      onRequestClose={() => setStatusPopoverItem(null)}
+    >
+      <View className="flex-1 items-center justify-center bg-black/40 px-6">
+        <View className="w-full max-w-sm rounded-2xl bg-white p-5">
+          <Text className="mb-3 text-lg font-bold text-[#1B2430]" style={{ textAlign: physicalReadingStart(isRTL) }}>
+            {t(popoverIsPending ? 'itemShareStatusPendingLabel' : 'itemShareStatusResolvedLabel')}
+          </Text>
+          <View className="mb-3" style={{ gap: 4 }}>
+            {(popoverRequest?.invites ?? []).map((invite) => {
+              const name = participantById.get(invite.inviteeParticipantId)?.displayName ?? '?';
+              const statusLabel =
+                invite.status === 'accepted'
+                  ? t('itemShareStatusResolvedLabel')
+                  : invite.status === 'declined'
+                    ? t('itemShareStatusDeclinedLabel')
+                    : t('itemShareStatusPendingLabel');
+              return (
+                <Text key={invite.id} className="text-sm" style={{ color: colors.ink, textAlign: physicalReadingStart(isRTL) }}>
+                  {name} — {statusLabel}
+                </Text>
+              );
+            })}
+          </View>
+          {popoverIsPending && (
+            <View className="mb-3 items-center rounded-xl border px-3 py-2.5" style={{ backgroundColor: '#EAF6FD', borderColor: '#BAE6FD', position: 'relative' }}>
+              {popoverCountdown !== null && (
+                <View
+                  className="items-center rounded-full"
+                  style={{ position: 'absolute', bottom: 8, left: 8, flexDirection: 'row', gap: 3, backgroundColor: colors.royalBlue, paddingHorizontal: 8, paddingVertical: 3 }}
+                >
+                  <Ionicons name="timer-outline" size={12} color="#FFFFFF" />
+                  <Text className="text-[11px] font-bold text-white">{formatCountdown(popoverCountdown)}</Text>
+                </View>
+              )}
+              <View className="w-full items-start" style={{ flexDirection: rowDirection, gap: 6 }}>
+                <Ionicons name="alert-circle" size={18} color="#38BDF8" style={{ marginTop: 1 }} />
+                <Text className="flex-1 text-xs leading-4" style={{ color: '#1B2430', textAlign: physicalReadingStart(isRTL) }}>
+                  {t('itemSharePendingCancelNoticeMessage')}
+                </Text>
+              </View>
+              <Pressable
+                onPress={() => void handleCancelMyShareRequest()}
+                disabled={cancellingShareRequest}
+                className="mt-2.5 items-center rounded-lg border px-4 py-2"
+                style={{ borderColor: colors.danger, opacity: cancellingShareRequest ? 0.6 : 1 }}
+              >
+                <Text className="text-sm font-semibold" style={{ color: colors.danger }}>
+                  {t('cancelPendingRequestButton')}
+                </Text>
+              </Pressable>
+            </View>
+          )}
+          {/* No resolved-state cancel action here anymore (2026-12-06) — an
+              ALREADY-resolved-with-an-acceptance request now routes its own
+              icon tap to the edit picker above instead of this popover at
+              all (see editingShareItem's own comment), so this popover only
+              ever opens for a still-PENDING request in practice; the title/
+              per-invite labels above stay conditional anyway as a harmless
+              safety net for the (timing-only) edge case where a request
+              resolves in the instant between the tap and this render. */}
+          <Pressable onPress={() => setStatusPopoverItem(null)} className="items-center rounded-lg bg-[#1B3FA8] py-3">
+            <Text className="font-semibold text-white">{t('gotIt')}</Text>
+          </Pressable>
+        </View>
+      </View>
+    </Modal>
+    <ErrorModal
+      visible={cancelShareErrorMessage !== null}
+      title={t('sharedItemsCancelFailedTitle')}
+      message={cancelShareErrorMessage ?? ''}
+      dismissLabel={t('gotIt')}
+      onDismiss={() => setCancelShareErrorMessage(null)}
+    />
+  </>
   );
 }
 
@@ -533,10 +913,19 @@ export function AccountScreen({
   onRequestBillSummary,
   participants,
   items,
+  itemShareRequests,
+  itemShareRequestByOrderItemId,
 }: {
   onRequestBillSummary: () => void;
   participants: SessionParticipant[];
   items: AccountItem[];
+  // "Split this item with table-mates" (2026-12-03) — lifted into
+  // OrderingScreen.tsx alongside items/participants above, same "one
+  // shared long-lived instance" reasoning. Money totals below don't read
+  // these yet (that lands with calculate_participant_amount_due in Phase
+  // 2) — for now they only drive the share icon's own state per item.
+  itemShareRequests: ItemShareRequest[];
+  itemShareRequestByOrderItemId: Map<string, ItemShareRequest>;
 }) {
   const { t, isRTL } = useI18n();
   const rowDirection = visualRowDirection(isRTL);
@@ -551,6 +940,24 @@ export function AccountScreen({
   // always start on — and stay locked to — the personal view.
   const [subTab, setSubTab] = useState<AccountSubTab>(isBarTable ? 'personal' : 'general');
   const [infoOpen, setInfoOpen] = useState(false);
+  // "Split this item with table-mates" — cancel/withdraw flow for the
+  // consolidated shared-items section (2026-12-06, explicit user request;
+  // narrowed to a single dish row 2026-12-07 — see SharedDishRow's own
+  // comment).
+  const [cancellingRow, setCancellingRow] = useState<SharedDishRow | null>(null);
+  const [cancellingBusy, setCancellingBusy] = useState(false);
+  const [cancelErrorMessage, setCancelErrorMessage] = useState<string | null>(null);
+  // "Split this item with table-mates" multi-select (2026-12-06) — lifted up
+  // from AccountItemsTable (2026-12-07, explicit user request: the floating
+  // "X מנות נבחרו" confirm bar scrolled with the table and was easy to miss
+  // below the fold). Owned here so the confirm bar below can render as a
+  // true sibling of this screen's own ScrollView, inside its existing fixed
+  // bottom panel — the only way to pin it to the screen regardless of scroll
+  // position (RN's position:'absolute' doesn't escape a ScrollView's scroll
+  // transform when nested as a child). Keyed by MergedAccountItem.id, same
+  // as AccountItemsTable's own icon onPress below it toggles into this set.
+  const [sharingItemIds, setSharingItemIds] = useState<Set<string>>(new Set());
+  const [shareModalOpen, setShareModalOpen] = useState(false);
   const tableNumber = useTableSessionStore((s) => s.tableNumber);
   const sessionAccountNumber = useTableSessionStore((s) => s.sessionAccountNumber);
   const subAccountNumber = useTableSessionStore((s) => s.subAccountNumber);
@@ -570,23 +977,135 @@ export function AccountScreen({
   // unfiltered `participants` so a departed diner's own past order rows
   // keep resolving to their real name/avatar instead of "?".
   const activeParticipants = participants.filter((p) => p.leftAt === null);
+  // "Split this item with table-mates" (2026-12-03/06/07) — every dish the
+  // viewer is an ACCEPTED INVITEE on, grouped by orderer rather than by
+  // request (2026-12-07, explicit follow-up user request) — the orderer's
+  // own side no longer moves here either way (their item stays in the
+  // regular table, see the icon's own render below for how that side shows
+  // the same "actively shared" fact instead). Grouping by orderer, not
+  // request, is what re-merges a dish that's been split into its own
+  // independent request (see respond-to-item-share's resolveScopedRequest)
+  // back into the SAME card as its sibling dish(es) from the same orderer
+  // — from this diner's own point of view a split changes nothing about
+  // dishes they haven't touched, so the display shouldn't fragment either.
+  // Each row still merges its own request's underlying order_items by
+  // dish, same as the regular table's own mergeAccountItems, so a dish
+  // ordered more than once shows one row with a real quantity instead of
+  // its name repeated.
+  const sharedOrdererGroups = useMemo(() => {
+    const groups = new Map<string, SharedOrdererGroup>();
+    for (const request of itemShareRequests) {
+      if (request.status !== 'resolved') continue;
+      const acceptedInvites = request.invites.filter((invite) => invite.status === 'accepted');
+      if (acceptedInvites.length === 0) continue;
+      const myInvite = acceptedInvites.find((invite) => invite.inviteeParticipantId === participantId);
+      if (!myInvite) continue;
+      const divisor = 1 + acceptedInvites.length;
+      const requestItems = items.filter((item) => request.orderItemIds.includes(item.id));
+      const dishRows: SharedDishRow[] = mergeAccountItems(requestItems).map((merged) => {
+        const lineTotal = merged.unitPrice * merged.quantity;
+        return {
+          requestId: request.id,
+          orderItemIds: merged.orderItemIds,
+          dishName: merged.dishName,
+          quantity: merged.quantity,
+          unitPrice: merged.unitPrice,
+          lineTotal,
+          myShare: Math.round((lineTotal / divisor) * 100) / 100,
+        };
+      });
+      const existing = groups.get(request.ordererParticipantId);
+      if (existing) {
+        existing.dishRows.push(...dishRows);
+      } else {
+        groups.set(request.ordererParticipantId, {
+          ordererParticipantId: request.ordererParticipantId,
+          otherLabel: participants.find((p) => p.participantId === request.ordererParticipantId)?.displayName ?? '?',
+          dishRows,
+        });
+      }
+    }
+    return Array.from(groups.values());
+  }, [itemShareRequests, items, participants, participantId]);
   // Forced personal-only for a bar regardless of subTab state (defensive —
   // subTab is never actually set to 'general' for a bar since that tab
   // isn't rendered below, but this keeps the filter itself the single
-  // source of truth rather than relying only on hidden UI).
-  const visibleItems = isBarTable || subTab === 'personal' ? items.filter((i) => i.participantId === participantId) : items;
-  const total = visibleItems.reduce((sum, i) => sum + i.unitPrice * i.quantity, 0);
+  // source of truth rather than relying only on hidden UI). No longer
+  // excludes a resolved-shared item (2026-12-06, explicit user request —
+  // the orderer's own side keeps seeing it in this regular list; it never
+  // excluded anything for an INVITEE in the first place, since this
+  // filter only ever intersects with the viewer's OWN order_items).
+  const personalItems = items.filter((i) => i.participantId === participantId);
+  const visibleItems = isBarTable || subTab === 'personal' ? personalItems : items;
+
+  // Mirrors AccountItemsTable's own mergeAccountItems(items) call one level
+  // up — same input (visibleItems is exactly what's passed down as its
+  // `items` prop below), so the resulting MergedAccountItem.id values match
+  // exactly, which is all sharingItemIds needs to key off correctly.
+  const mergedItemsForSharing = useMemo(() => mergeAccountItems(visibleItems), [visibleItems]);
+  const selectedForSharing = mergedItemsForSharing.filter((item) => sharingItemIds.has(item.id));
+
+  function toggleSharingSelection(itemId: string) {
+    setSharingItemIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(itemId)) next.delete(itemId);
+      else next.add(itemId);
+      return next;
+    });
+  }
+
+  function closeShareModal() {
+    setShareModalOpen(false);
+    setSharingItemIds(new Set());
+  }
+  // Personal-scoped total reads computeEffectiveAmountDue (2026-12-06) —
+  // a resolved share still prorates correctly even though the item stays
+  // visible in visibleItems now too (computeEffectiveAmountDue is itself
+  // the one source of truth for what's actually owed, independent of
+  // which rows the UI happens to render it through). General tab keeps
+  // its own plain whole-table sum, which isn't about any one person's
+  // obligation.
+  const total =
+    isBarTable || subTab === 'personal'
+      ? computeEffectiveAmountDue(items, participantId ?? '', itemShareRequests)
+      : visibleItems.reduce((sum, i) => sum + i.unitPrice * i.quantity, 0);
 
   // Independent of subTab (2026-10-19, user request) — the bottom button's
   // own "can this diner leave with nothing owed" state is about *their*
   // personal balance specifically, not whichever total the table above
   // happens to be showing (viewing "חשבון כללי" with other participants'
   // unpaid items shouldn't make the button act as if this diner owes
-  // something themselves).
-  const personalTotal = items
-    .filter((i) => i.participantId === participantId)
-    .reduce((sum, i) => sum + i.unitPrice * i.quantity, 0);
+  // something themselves). Reads computeEffectiveAmountDue for the same
+  // reason as `total` above — a diner who shared away every item they
+  // personally ordered, or who only owes a share of someone ELSE's item,
+  // still has something real to pay.
+  const personalTotal = computeEffectiveAmountDue(items, participantId ?? '', itemShareRequests);
   const hasNothingToPay = personalTotal === 0;
+
+  // "Split this item with table-mates" — cancel/withdraw (2026-12-06,
+  // explicit user request: "אפשרות גם לבטל את השיתוף... ולחזור לחשבון
+  // המקורי שלו"). Same action, same Edge Function, regardless of which
+  // side is cancelling — respond-to-item-share itself branches on whether
+  // the caller is the request's own orderer (reverts the whole share) or
+  // an accepted invitee (withdraws just their own acceptance).
+  async function handleConfirmCancelShare() {
+    if (!cancellingRow || !sessionId || cancellingBusy) return;
+    setCancellingBusy(true);
+    // order_item_ids scopes this to just the ONE dish row being cancelled
+    // (2026-12-07) — respond-to-item-share splits cancellingRow.requestId
+    // first if it's still bundled with a sibling dish this diner hasn't
+    // touched here, same as the orderer's own remove_invitees/add_invitees.
+    const { error } = await supabase.functions.invoke('respond-to-item-share', {
+      body: { session_id: sessionId, share_request_id: cancellingRow.requestId, action: 'cancel', order_item_ids: cancellingRow.orderItemIds },
+    });
+    setCancellingBusy(false);
+    setCancellingRow(null);
+    if (error) {
+      setCancelErrorMessage(t('sharedItemsCancelFailedMessage'));
+    }
+    // On success the realtime update on item_share_invites/item_share_requests
+    // drops this row out of sharedOrdererGroups — no local state to flip.
+  }
 
   // Real consent flow (2026-11-17, explicit request): once this diner has
   // approved someone else's request to add them, THEIR "סגרו חשבון" button
@@ -627,10 +1146,28 @@ export function AccountScreen({
   const billingGroupMembers = participants.filter((p) => p.billedToParticipantId === groupAnchorId && p.leftAt === null);
   const hasBillingGroup = billingGroupMembers.length > 0;
   const combinedGroupParticipantIds = [groupAnchorId, ...billingGroupMembers.map((m) => m.participantId)];
-  const combinedGroupSubtotal = hasBillingGroup
-    ? items.filter((i) => combinedGroupParticipantIds.includes(i.participantId)).reduce((sum, i) => sum + i.unitPrice * i.quantity, 0)
-    : personalTotal;
-  const myShareOfCombined = hasBillingGroup ? combinedGroupSubtotal / combinedGroupParticipantIds.length : personalTotal;
+  // Real correction (2026-12-09, explicit user request, live report): this
+  // used to be a raw items.reduce — every member's FULL unitPrice*quantity,
+  // with zero item-share awareness — the exact same bug bill-summary.tsx's
+  // own combinedSubtotal/otherGroupMembers already went through earlier the
+  // same day (see those comments). A locked item-share with someone OUTSIDE
+  // this billing group (Uri's own bread with Dor) silently inflated what
+  // Shimon saw himself about to pay (240.5 instead of the real 228.5).
+  // combinedPoolable mirrors bill-summary.tsx's own identical variable
+  // exactly: the group's own pool, split evenly; each member's own locked
+  // amount (in either direction) is added back only to THAT member, never
+  // pooled. combinedGroupSubtotal keeps its own old meaning (the TRUE full
+  // combined total, every member's own locked amount included) — still
+  // correct and still needed for 'full' mode below, where the owner really
+  // is covering everyone's whole bill, locked amounts included.
+  const myComponents = computeEffectiveAmountComponents(items, participantId ?? '', itemShareRequests);
+  const combinedGroupComponents = hasBillingGroup
+    ? combinedGroupParticipantIds.map((id) => computeEffectiveAmountComponents(items, id ?? '', itemShareRequests))
+    : [myComponents];
+  const combinedPoolable = combinedGroupComponents.reduce((sum, c) => sum + c.poolable, 0);
+  const combinedLockedTrue = combinedGroupComponents.reduce((sum, c) => sum + c.itemShareLocked, 0);
+  const combinedGroupSubtotal = hasBillingGroup ? combinedPoolable + combinedLockedTrue : personalTotal;
+  const myShareOfCombined = hasBillingGroup ? combinedPoolable / combinedGroupParticipantIds.length + myComponents.itemShareLocked : personalTotal;
   const effectiveSplitMode: 'even' | 'full' = billedToParticipantId ? (billedToPayer?.accountSplitMode ?? 'even') : (me?.accountSplitMode ?? 'even');
   // What this diner will actually pay once they tap the button below, shown
   // identically on BOTH tabs (2026-11-30, explicit user request) — their own
@@ -687,7 +1224,11 @@ export function AccountScreen({
     explanationKey: 'accountInfoTableExplanation' | 'accountInfoGeneralExplanation' | 'personalAccountNumberExplanation' | 'lockedReviewCodeExplanation';
   }[] = [
     { labelKey: 'accountStripTableLabel', explanationKey: 'accountInfoTableExplanation' },
-    { labelKey: 'accountStripGeneralLabel', explanationKey: 'accountInfoGeneralExplanation' },
+    // Dropped on the personal tab (2026-12-06, explicit user request) — the
+    // strip itself no longer shows "חשבון כללי" there (replaced by the
+    // diner's own name, see the strip's own comment above), so explaining a
+    // number this view doesn't even display would be confusing.
+    ...(subTab === 'general' ? [{ labelKey: 'accountStripGeneralLabel' as const, explanationKey: 'accountInfoGeneralExplanation' as const }] : []),
     { labelKey: 'personalAccountNumberLabel', explanationKey: 'personalAccountNumberExplanation' },
     { labelKey: 'lockedReviewCodeLabel', explanationKey: 'lockedReviewCodeExplanation' },
   ];
@@ -743,9 +1284,25 @@ export function AccountScreen({
               </Pressable>
             </View>
             <View className="items-stretch px-1 pb-3" style={{ flexDirection: rowDirection }}>
-              <StripCell label={t('accountStripTableLabel')} value={tableNumber ?? '—'} />
+              {/* Personal tab only (2026-12-06, explicit user request —
+                  includes a bar, which is always subTab 'personal': see
+                  isBarTable above): the diner's own name is more useful to
+                  see at a glance than "חשבון כללי" while looking at their
+                  OWN items specifically, so it takes that slot's position
+                  (first) and "חשבון כללי" itself is dropped from view here
+                  (it stays exactly as before on the 'general' tab, where a
+                  combined account number is actually relevant). */}
+              {subTab === 'personal' ? (
+                <StripCell label={t('accountStripNameLabel')} value={myFirstName ?? '—'} />
+              ) : (
+                <StripCell label={t('accountStripTableLabel')} value={tableNumber ?? '—'} />
+              )}
               <View className="w-px" style={{ backgroundColor: colors.border }} />
-              <StripCell label={t('accountStripGeneralLabel')} value={sessionAccountNumber ?? '—'} />
+              {subTab === 'personal' ? (
+                <StripCell label={t('accountStripTableLabel')} value={tableNumber ?? '—'} />
+              ) : (
+                <StripCell label={t('accountStripGeneralLabel')} value={sessionAccountNumber ?? '—'} />
+              )}
               <View className="w-px" style={{ backgroundColor: colors.border }} />
               <StripCell label={t('accountStripPersonalLabel')} value={personalAccountDisplay} />
               <View className="w-px" style={{ backgroundColor: colors.border }} />
@@ -755,9 +1312,158 @@ export function AccountScreen({
         </View>
 
         <View className="mt-4 px-4">
-          <AccountItemsTable scope={subTab} items={visibleItems} participants={participants} />
+          <AccountItemsTable
+            scope={subTab}
+            items={visibleItems}
+            participants={participants}
+            sessionId={sessionId}
+            viewerParticipantId={participantId}
+            itemShareRequestByOrderItemId={itemShareRequestByOrderItemId}
+            sharingItemIds={sharingItemIds}
+            onToggleSharing={toggleSharingSelection}
+          />
         </View>
+
+        {/* Consolidated shared-items area (2026-12-03, explicit user request:
+            "כל המנות השיתופיות או השתייה יוצגו בטאב החשבון האישי מאזור
+            מרוכז") — below the regular table now, not above it (2026-12-06,
+            explicit user request). Invitee-only (see sharedOrdererGroups'
+            own comment) — grouped by orderer (2026-12-07), so a dish that's
+            been split into its own independent request (a per-dish cancel
+            on a SIBLING dish, see respond-to-item-share's own
+            resolveScopedRequest) still shows in the SAME card as every
+            other dish shared by that same person, not a separate one.
+            Within one card: a real table, one row per distinct dish
+            (merged by quantity, same as the regular table's own
+            mergeAccountItems — a dish ordered twice is one row with
+            quantity 2, not listed twice), each with its own full price,
+            this diner's own prorated share of it, and its own cancel
+            column — withdrawing from one dish never touches any other
+            dish in the same card, even if they currently still share one
+            underlying request behind the scenes. Personal-tab/bar only,
+            same scoping as the regular list. */}
+        {(isBarTable || subTab === 'personal') && sharedOrdererGroups.length > 0 && (
+          <View className="mt-4 px-4">
+            <Text className="mb-2 text-sm font-bold" style={{ color: colors.ink, textAlign: physicalReadingStart(isRTL) }}>
+              {t('sharedItemsSectionTitle')}
+            </Text>
+            <View style={{ gap: 12 }}>
+              {sharedOrdererGroups.map((group) => (
+                <View key={group.ordererParticipantId} className="overflow-hidden rounded-xl bg-white" style={{ borderColor: colors.border, borderWidth: 1 }}>
+                  <Text className="px-4 pt-3 text-xs" style={{ color: colors.textMuted, textAlign: physicalReadingStart(isRTL) }}>
+                    {/* Real fix (2026-12-08, explicit user request): gendered
+                        from the orderer's own real gender, not a hardcoded
+                        slash-notation placeholder — see sharedItemsFromLabel's
+                        own comment in translations.ts. */}
+                    {t('sharedItemsFromLabel')
+                      .replace(
+                        '{sharedVerb}',
+                        (() => {
+                          const gender = participants.find((p) => p.participantId === group.ordererParticipantId)?.gender;
+                          return gender === 'male' ? 'שותף' : gender === 'female' ? 'שותפה' : 'שותף/ה';
+                        })(),
+                      )
+                      .replace('{name}', group.otherLabel)}
+                  </Text>
+                  <View className="mt-2 border-b px-4 py-2" style={{ flexDirection: rowDirection, borderColor: colors.border, backgroundColor: '#E6E6E6' }}>
+                    <Text className="text-[11px] font-bold" style={{ color: colors.ink, textAlign: physicalReadingStart(isRTL), flex: 1.6 }}>
+                      {t('accountColumnDescription')}
+                    </Text>
+                    <Text className="text-center text-[11px] font-bold" style={{ color: colors.ink, flex: 0.5 }}>
+                      {t('accountColumnQuantity')}
+                    </Text>
+                    <Text className="text-center text-[11px] font-bold" style={{ color: colors.ink, flex: 0.9 }}>
+                      {t('sharedItemsFullPriceLabel')}
+                    </Text>
+                    <Text className="text-center text-[11px] font-bold" style={{ color: colors.ink, flex: 0.9 }}>
+                      {t('sharedItemsMyShareLabel')}
+                    </Text>
+                    {/* Cancel action's own empty header cell (2026-12-06,
+                        explicit user request: "its own column, with the
+                        app's own design lines — a red frame around it"),
+                        same width as the real button each row below
+                        renders in its place — no label, an action column
+                        rather than a data column, same convention as the
+                        regular table's own share-icon column. */}
+                    <View style={{ width: 64 }} />
+                  </View>
+                  {group.dishRows.map((row, i) => (
+                    <View
+                      key={`${row.requestId}-${i}`}
+                      className="items-center px-4 py-2.5"
+                      style={{ flexDirection: rowDirection, borderColor: colors.border, borderBottomWidth: i < group.dishRows.length - 1 ? 1 : 0 }}
+                    >
+                      <Text className="text-sm" style={{ color: colors.ink, textAlign: physicalReadingStart(isRTL), flex: 1.6 }}>
+                        {row.dishName}
+                      </Text>
+                      <Text className="text-center text-sm" style={{ color: colors.ink, flex: 0.5 }}>
+                        {row.quantity}
+                      </Text>
+                      <Text className="text-center text-sm" style={{ color: colors.ink, flex: 0.9 }} numberOfLines={1} adjustsFontSizeToFit>
+                        ₪{formatPrice(row.lineTotal)}
+                      </Text>
+                      <Text className="text-center text-sm font-bold" style={{ color: colors.ink, flex: 0.9 }} numberOfLines={1} adjustsFontSizeToFit>
+                        ₪{formatPrice(row.myShare)}
+                      </Text>
+                      {/* Per-dish-row cancel (2026-12-07, explicit follow-up
+                          request — this used to open the same confirm for
+                          every row in the card; now it's scoped to just
+                          THIS row's own requestId/orderItemIds, splitting a
+                          still-bundled request server-side if needed, same
+                          as the sender's own per-dish icon). Own column,
+                          same bordered-danger-button convention as the
+                          pending-share "!" notice's own cancel button
+                          above. */}
+                      <View style={{ width: 64, alignItems: 'center' }}>
+                        <Pressable
+                          onPress={() => setCancellingRow(row)}
+                          hitSlop={6}
+                          className="items-center justify-center rounded-lg border px-1.5 py-1.5"
+                          style={{ borderColor: colors.danger }}
+                        >
+                          <Text className="text-center text-[10px] font-semibold" style={{ color: colors.danger }}>
+                            {t('sharedItemsCancelButton')}
+                          </Text>
+                        </Pressable>
+                      </View>
+                    </View>
+                  ))}
+                </View>
+              ))}
+            </View>
+          </View>
+        )}
       </ScrollView>
+
+      <ConfirmModal
+        visible={cancellingRow !== null}
+        title={t('sharedItemsCancelConfirmTitle')}
+        message={cancellingRow ? t('sharedItemsCancelConfirmMessageInvitee') : ''}
+        cancelLabel={t('back')}
+        confirmLabel={t('sharedItemsCancelButton')}
+        danger
+        onCancel={() => setCancellingRow(null)}
+        onConfirm={() => void handleConfirmCancelShare()}
+      />
+      <ErrorModal
+        visible={cancelErrorMessage !== null}
+        title={t('sharedItemsCancelFailedTitle')}
+        message={cancelErrorMessage ?? ''}
+        dismissLabel={t('gotIt')}
+        onDismiss={() => setCancelErrorMessage(null)}
+      />
+      {shareModalOpen && sessionId && participantId && (
+        <ItemSharePickerModal
+          visible
+          onClose={closeShareModal}
+          sessionId={sessionId}
+          orderItemIds={selectedForSharing.flatMap((item) => item.orderItemIds)}
+          itemLabel={selectionLabel(selectedForSharing, t)}
+          multiple={selectedForSharing.length > 1}
+          participants={participants}
+          viewerParticipantId={participantId}
+        />
+      )}
 
       {/* Unified bottom panel (2026-10-10 redesign) — call-waiter trigger,
           the current total, the service-fee disclaimer, and the "הזמינו
@@ -765,6 +1471,32 @@ export function AccountScreen({
           from the screen (kept from the previous round: colors.background,
           no border-top). */}
       <View className="px-4 pt-3" style={{ backgroundColor: colors.background, paddingBottom: insets.bottom + 16 }}>
+        {/* Pending multi-select confirm bar (2026-12-07, explicit user
+            request — moved here, out of AccountItemsTable's own scrollable
+            content, so it's impossible to miss: this whole panel is
+            already a fixed sibling of the screen's ScrollView, never
+            affected by scroll position, exactly like the pay button below
+            it. Only the explicit "המשך"/Continue tap opens the picker, so
+            selecting a second or third dish doesn't get interrupted by an
+            early popup. */}
+        {sharingItemIds.size > 0 && (
+          <View
+            className="mb-3 items-center rounded-xl border px-4 py-3"
+            style={{ flexDirection: rowDirection, gap: 10, backgroundColor: colors.successSoft, borderColor: colors.success }}
+          >
+            <Text className="flex-1 text-sm font-semibold" style={{ color: colors.ink, textAlign: physicalReadingStart(isRTL) }}>
+              {t('itemShareSelectionCountLabel').replace('{count}', String(sharingItemIds.size))}
+            </Text>
+            <Pressable onPress={() => setSharingItemIds(new Set())} className="items-center rounded-lg border px-3 py-2" style={{ borderColor: colors.border }}>
+              <Text className="text-sm font-semibold" style={{ color: colors.ink }}>
+                {t('cancel')}
+              </Text>
+            </Pressable>
+            <Pressable onPress={() => setShareModalOpen(true)} className="items-center rounded-lg px-4 py-2" style={{ backgroundColor: colors.success }}>
+              <Text className="text-sm font-semibold text-white">{t('continueLabel')}</Text>
+            </Pressable>
+          </View>
+        )}
         {/* The total used to live in this row too (2026-11-10, user
             request: moved into the button below instead, as a white
             counter-style badge) — this row is now only the call-waiter

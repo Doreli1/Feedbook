@@ -122,6 +122,20 @@ Deno.serve(async (req) => {
     console.error("decide-order-item-cancellation-request cancel failed", cancelError);
     return errorResponse("INTERNAL_ERROR", "Failed to cancel the item", 500);
   }
+  // Real gap found live (2026-12-10, explicit user report): this path never
+  // called notify_order_item_cancelled at all — a manager approving a
+  // cancellation produced zero notifications, not to staff (kitchen/bar
+  // tabs) and not to the diner, unlike update-order-item/index.ts's own
+  // identical call for the diner-initiated edit path. Widened the same day
+  // to also notify any OTHER participant with an accepted item-share on
+  // this exact dish (see that function's own migration comment). Fire-and-
+  // forget, same reasoning as update-order-item's own call: the item is
+  // already cancelled either way, so a notification-insert hiccup must
+  // never turn this into a failed approval.
+  const { error: notifyError } = await admin.rpc("notify_order_item_cancelled", { p_order_item_id: request.order_item_id });
+  if (notifyError) {
+    console.error("decide-order-item-cancellation-request notify failed", notifyError);
+  }
 
   const unitTotal = Number(item.unit_price) + (item.order_item_modifiers ?? []).reduce((sum, m) => sum + Number(m.price_delta_at_order), 0);
   const amount = unitTotal * item.quantity;

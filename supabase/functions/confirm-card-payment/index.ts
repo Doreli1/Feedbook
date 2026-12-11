@@ -87,6 +87,16 @@ function generatePlaceholderReceiptNumber(): string {
   return String(Math.floor(100000 + Math.random() * 900000));
 }
 
+// Mirrors bill-summary.tsx's own roundTipAmount exactly (2026-12-09) — a
+// percent-based tip is a whole number, standard round-half-up, except an
+// exact half-shekel which stays as-is. Kept server-side too now that a
+// PERCENT tip is computed per-member here (see tip_percent's own comment
+// below), not just client-side for the preview.
+function roundTipAmount(raw: number): number {
+  const cents = Math.round(raw * 100);
+  return cents % 100 === 50 ? cents / 100 : Math.round(raw);
+}
+
 interface GroupMember {
   id: string;
   user_id: string;
@@ -95,31 +105,44 @@ interface GroupMember {
   review_verification_code: string | null;
 }
 
-// Real subtotal for one participant, computed server-side from their own
-// non-cancelled order_items — never trusted from the client. Shared by the
-// caller's own amount, every group member's own amount, and the
-// "everyone else settled" check further down, which all used to duplicate
-// this exact query before the group-billing feature existed.
-async function computeParticipantSubtotal(
+// "Split this item with table-mates" Phase 2 (2026-12-08) — replaces the
+// old raw order_items reduce with the two-component canonical function
+// (20261208090000_item_share_amount_due.sql): poolable (a group's own
+// even/full split math may touch this) vs. item_share_locked (fixed,
+// individually attributed to this participant no matter what group they're
+// in — see that migration's own comment for the full worked-example proof
+// of why this split is necessary, not just a refactor).
+interface ParticipantAmountComponents {
+  poolable: number;
+  locked: number;
+}
+
+async function computeParticipantAmountComponents(
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  admin: any,
+  participantId: string,
+): Promise<ParticipantAmountComponents | null> {
+  const { data, error } = await admin.rpc("calculate_participant_amount_components", { p_participant_id: participantId }).maybeSingle();
+  if (error || !data) {
+    console.error("confirm-card-payment: calculate_participant_amount_components failed", error);
+    return null;
+  }
+  return { poolable: Number(data.poolable_amount), locked: Number(data.item_share_locked_amount) };
+}
+
+// Simple one-number wrapper (the "everyone else settled" loop only ever
+// needs to know if someone owes anything at all, not the breakdown).
+async function computeParticipantAmountDue(
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   admin: any,
   participantId: string,
 ): Promise<number | null> {
-  const { data: rows, error } = await admin
-    .from("order_items")
-    .select("quantity, unit_price, status, orders!inner(participant_id), order_item_modifiers(price_delta_at_order)")
-    .eq("orders.participant_id", participantId)
-    .neq("status", "cancelled");
-  if (error) {
-    console.error("confirm-card-payment: order_items lookup failed", error);
+  const { data, error } = await admin.rpc("calculate_participant_amount_due", { p_participant_id: participantId });
+  if (error || data === null) {
+    console.error("confirm-card-payment: calculate_participant_amount_due failed", error);
     return null;
   }
-  let subtotal = 0;
-  for (const row of rows ?? []) {
-    const modifierTotal = (row.order_item_modifiers ?? []).reduce((sum: number, m: { price_delta_at_order: number }) => sum + Number(m.price_delta_at_order), 0);
-    subtotal += (Number(row.unit_price) + modifierTotal) * row.quantity;
-  }
-  return subtotal;
+  return Number(data);
 }
 
 Deno.serve(async (req) => {
@@ -162,15 +185,32 @@ Deno.serve(async (req) => {
   // it's a live UI choice with no persisted record of its own yet, so it's
   // trusted here the same way a real card-payment-provider's own "tip"
   // step would be, but validated as a real, non-negative number.
+  // Real correction (2026-12-09, explicit user request, live report): a
+  // PERCENT-chip tip now sends the chosen PERCENTAGE itself (tip_percent),
+  // not a single pre-computed ₪ figure for the whole group — so each
+  // member's own tip can be computed from THEIR OWN real pre-tip amount
+  // (poolable share + their own locked item-share amount), mirroring
+  // bill-summary.tsx's own identical correction. A flat equal per-head
+  // split of one combined figure silently equalized Uri's and Shimon's tip
+  // even though Uri's own real bill was genuinely bigger (his own locked
+  // share with Dor, outside this billing group) — see tipByParticipantId's
+  // own comment below for the actual per-member computation. tip_amount
+  // (a single flat ₪ figure) is still accepted and still means exactly
+  // what it always did, for a CUSTOM typed amount only — there's no
+  // percentage to scale per member by for that case, so it stays a group-
+  // level figure split evenly, unchanged.
+  const rawTipPercent = body?.tip_percent;
+  const tipPercent =
+    typeof rawTipPercent === "number" && Number.isFinite(rawTipPercent) && rawTipPercent >= 0 && rawTipPercent <= 100 ? rawTipPercent : null;
   const rawTip = body?.tip_amount;
-  const tipAmount = typeof rawTip === "number" && Number.isFinite(rawTip) && rawTip >= 0 ? rawTip : 0;
+  const flatTipAmount = typeof rawTip === "number" && Number.isFinite(rawTip) && rawTip >= 0 ? rawTip : 0;
   // Real feature (2026-12-02, explicit user request) — the diner can declare
   // the tip will be handed over separately in cash at the table instead of
   // riding along with this card charge (20261202120000_tip_payment_method.sql
   // has the full reasoning, including why this can only ever be a
   // self-declared signal, never an enforced one). Only meaningful while
   // there's an actual tip to deliver one way or the other.
-  const tipGivenInCash = body?.tip_given_in_cash === true && tipAmount > 0;
+  const tipGivenInCash = body?.tip_given_in_cash === true && (tipPercent !== null ? tipPercent > 0 : flatTipAmount > 0);
   // Group split choice (2026-11-15) — only meaningful once a real group
   // exists below; defaults to 'even' when omitted or unrecognized, matching
   // the mobile client's own default-selected value.
@@ -250,6 +290,39 @@ Deno.serve(async (req) => {
   const allMembers: GroupMember[] = participant.billed_to_participant_id ? [anchorParticipant, ...(groupMembers ?? [])] : [participant, ...(groupMembers ?? [])];
   const allMemberIds = allMembers.map((m) => m.id);
 
+  // "Split this item with table-mates" Phase 2 (2026-12-08) — a split can
+  // never lock in while it's still changeable: block payment for the WHOLE
+  // group if any member has a pending item-share (as orderer, or as an
+  // accepted invitee on a request someone else hasn't answered yet —
+  // calculate_participant_amount_components already bills such a share in
+  // full until it resolves, so this guard is what keeps that provisional
+  // number from ever actually being charged). Checked against allMemberIds,
+  // same shape as the existing-paid check right below.
+  //
+  // Bundled in the same migration (2026-12-08, found while building the
+  // guard above): the EXISTING personal-account-link pending-request block
+  // (bill-summary.tsx's own ownerPendingRequests) was enforced ONLY
+  // client-side — a direct API call could already pay through a pending
+  // add-member request today, a real pre-existing gap unrelated to
+  // item-sharing, closed here since it's the identical kind of guard on the
+  // identical call site.
+  const { data: hasUnresolvedItemShare, error: itemShareGuardError } = await admin.rpc("has_unresolved_item_share", { p_participant_ids: allMemberIds });
+  if (itemShareGuardError) {
+    console.error("confirm-card-payment: has_unresolved_item_share failed", itemShareGuardError);
+    return errorResponse("INTERNAL_ERROR", "Failed to check for a pending item share", 500);
+  }
+  if (hasUnresolvedItemShare) {
+    return errorResponse("ITEM_SHARE_PENDING", "A shared item in this account is still awaiting a response", 409);
+  }
+  const { data: hasUnresolvedBillingRequest, error: billingGuardError } = await admin.rpc("has_unresolved_billing_request", { p_participant_ids: allMemberIds });
+  if (billingGuardError) {
+    console.error("confirm-card-payment: has_unresolved_billing_request failed", billingGuardError);
+    return errorResponse("INTERNAL_ERROR", "Failed to check for a pending billing request", 500);
+  }
+  if (hasUnresolvedBillingRequest) {
+    return errorResponse("BILLING_REQUEST_PENDING", "A pending request to add a member to this account is still awaiting a response", 409);
+  }
+
   // Real duplicate-payment bug found live (2026-11-09): nothing here ever
   // checked whether this participant had already paid before writing a
   // brand-new payments/payment_participant_shares row — a second
@@ -279,19 +352,73 @@ Deno.serve(async (req) => {
     return errorResponse("ALREADY_PAID", "This account has already been paid", 409);
   }
 
-  const subtotalsByParticipantId = new Map<string, number>();
+  const componentsByParticipantId = new Map<string, ParticipantAmountComponents>();
   for (const member of allMembers) {
-    const memberSubtotal = await computeParticipantSubtotal(admin, member.id);
-    if (memberSubtotal === null) {
+    const components = await computeParticipantAmountComponents(admin, member.id);
+    if (components === null) {
       return errorResponse("INTERNAL_ERROR", "Failed to compute the amount due", 500);
     }
-    subtotalsByParticipantId.set(member.id, memberSubtotal);
+    componentsByParticipantId.set(member.id, components);
   }
-  const combinedSubtotal = Array.from(subtotalsByParticipantId.values()).reduce((sum, s) => sum + s, 0);
+  // combinedPoolable is the ONLY thing an even/full split may pool across
+  // members — each member's own locked amount (their 1/divisor slice of a
+  // resolved item-share, in either direction) is added back individually
+  // below, never pooled, no matter who else is in this group. See the
+  // migration's own comment for the full worked-example proof.
+  const combinedPoolable = Array.from(componentsByParticipantId.values()).reduce((sum, c) => sum + c.poolable, 0);
+  const combinedLocked = Array.from(componentsByParticipantId.values()).reduce((sum, c) => sum + c.locked, 0);
+  const combinedSubtotal = combinedPoolable + combinedLocked;
+  // perSharePoolable (2026-12-08) — only the POOLABLE pool is divided
+  // evenly across members; each member's own locked amount is added back
+  // on top individually, never pooled.
+  const perSharePoolable = combinedPoolable / allMembers.length;
+  // Each member's own real pre-tip amount — same shape 'even'/'full' below
+  // already used for amount_due, computed once here so the per-member tip
+  // (immediately below) and the actual food amount can never drift apart.
+  const preTipAmountByParticipantId = new Map<string, number>();
+  for (const member of allMembers) {
+    const memberLocked = componentsByParticipantId.get(member.id)?.locked ?? 0;
+    const preTip =
+      splitMode === "full"
+        ? member.id === participant.id
+          ? combinedSubtotal
+          : (componentsByParticipantId.get(member.id)?.poolable ?? 0) + memberLocked
+        : perSharePoolable + memberLocked;
+    preTipAmountByParticipantId.set(member.id, preTip);
+  }
+  // Real correction (2026-12-09, explicit user request, live report): each
+  // member's own tip is now computed from THEIR OWN pre-tip amount above
+  // when a PERCENTAGE was chosen (tip_percent) — Uri, whose own pre-tip
+  // amount is genuinely bigger (his own locked share with Dor, outside
+  // this group), now correctly owes more tip too, not an equal flat slice
+  // of one combined figure. 'full' mode: only the caller (who covers
+  // everyone) owes a percent-based tip, on their own full combinedSubtotal
+  // — mirrors the existing full-mode food split exactly (every other
+  // member's own tip stays 0 either way, see the shareRows loop below). A
+  // CUSTOM typed amount (flatTipAmount) has no percentage to scale per
+  // member by — it stays exactly what it always was, one group-level
+  // figure split evenly ('even') or paid in full by the caller ('full').
+  const tipByParticipantId = new Map<string, number>();
+  if (tipPercent !== null) {
+    for (const member of allMembers) {
+      const owesTip = splitMode !== "full" || member.id === participant.id;
+      tipByParticipantId.set(member.id, owesTip ? roundTipAmount(preTipAmountByParticipantId.get(member.id)! * (tipPercent / 100)) : 0);
+    }
+  } else if (flatTipAmount > 0) {
+    if (splitMode === "full") {
+      for (const member of allMembers) tipByParticipantId.set(member.id, member.id === participant.id ? flatTipAmount : 0);
+    } else {
+      const perShareTip = flatTipAmount / allMembers.length;
+      for (const member of allMembers) tipByParticipantId.set(member.id, perShareTip);
+    }
+  } else {
+    for (const member of allMembers) tipByParticipantId.set(member.id, 0);
+  }
+  const totalTipAmount = Array.from(tipByParticipantId.values()).reduce((sum, t) => sum + t, 0);
   // Real feature (2026-12-02): a cash-declared tip is never added to the
   // real card charge — see tipGivenInCash's own comment above. The food/
   // drink portion still goes through the card either way.
-  const amountDue = combinedSubtotal + (tipGivenInCash ? 0 : tipAmount);
+  const amountDue = combinedSubtotal + (tipGivenInCash ? 0 : totalTipAmount);
 
   const receiptNumber = generatePlaceholderReceiptNumber();
   const nowIso = new Date().toISOString();
@@ -316,28 +443,29 @@ Deno.serve(async (req) => {
   }
 
   // One share per group member (just the caller in the common solo case).
-  // 'even': the combined subtotal AND the tip are both divided equally
-  // across every member, caller included — real fairness bug found live
-  // (2026-12-03, explicit user request, "שניהם צריכים גם לתת טיפ שווה"):
-  // this used to fold the WHOLE tip only into the caller's own share, so
-  // whichever member happened to tap "pay" looked (in this exact per-member
-  // record a manager would use for tip-pool reconciliation) like they'd
-  // tipped the entire amount alone, while every other member's own
-  // tip_amount recorded as 0 — the opposite of what an even split means.
-  // 'full': unchanged — the caller's share covers everyone's combined
-  // subtotal + the WHOLE tip; every other member's share keeps their own
-  // real subtotal as amount_due (transparency — what they actually
+  // 'even': the combined subtotal is divided equally across every member,
+  // caller included; each member's own tip (tipByParticipantId above) is
+  // now their own real percent-based share, not a flat equal slice of one
+  // combined figure (2026-12-09 correction, see that map's own comment) —
+  // still an equal split per head for a CUSTOM typed amount, same real
+  // fairness fix as 2026-12-03 originally intended ("שניהם צריכים גם לתת
+  // טיפ שווה"). 'full': the caller's share covers everyone's combined
+  // subtotal + their own full tip; every other member's share keeps their
+  // own real subtotal as amount_due (transparency — what they actually
   // consumed) but amount_paid 0 (no money moved on their behalf).
-  const perShareFood = combinedSubtotal / allMembers.length;
-  const perShareTip = tipAmount / allMembers.length;
   const shareRows = allMembers.map((member) => {
     const isCaller = member.id === participant.id;
+    const memberLocked = componentsByParticipantId.get(member.id)?.locked ?? 0;
+    const memberTip = tipByParticipantId.get(member.id) ?? 0;
     if (splitMode === "full") {
       if (!isCaller) {
         return {
           payment_id: payment.id,
           participant_id: member.id,
-          amount_due: subtotalsByParticipantId.get(member.id) ?? 0,
+          // Own real consumption (poolable + locked) for transparency —
+          // not what they paid (0), what they'd otherwise owe. Unchanged
+          // from before this fix, now item-share-aware too.
+          amount_due: (componentsByParticipantId.get(member.id)?.poolable ?? 0) + memberLocked,
           amount_paid: 0,
           status: "paid",
           paid_at: nowIso,
@@ -345,25 +473,42 @@ Deno.serve(async (req) => {
           tip_payment_method: null,
         };
       }
+      // "Owner covers in full" is a true, unconditional override (explicit
+      // user decision) — the owner absorbs EVERY member's poolable AND
+      // locked amount, not just their own. combinedSubtotal already is
+      // exactly that sum.
+      //
+      // Real correction (2026-12-10, explicit user request/live report):
+      // amount_due/amount_paid are food-only now, same as every OTHER
+      // member's row above — tip_amount is its own independent column and
+      // must never be folded into these two, in either direction (no
+      // column here is derived from another). Before this fix, the
+      // owner's own amount_due included their tip too, which double-
+      // counted it the moment Web Admin showed this column next to its
+      // own separate tip column (a real report: 132 food + 7 tip showed as
+      // 139). payments.total_amount (the session-level real card charge)
+      // is a different field entirely and still correctly includes tip —
+      // unchanged.
       return {
         payment_id: payment.id,
         participant_id: member.id,
-        amount_due: amountDue,
-        amount_paid: amountDue,
+        amount_due: combinedSubtotal,
+        amount_paid: combinedSubtotal,
         status: "paid",
         paid_at: nowIso,
-        tip_amount: tipAmount,
-        tip_payment_method: tipAmount > 0 ? (tipGivenInCash ? "cash" : "card") : null,
+        tip_amount: memberTip,
+        tip_payment_method: memberTip > 0 ? (tipGivenInCash ? "cash" : "card") : null,
       };
     }
-    // even split — every member, caller included, gets an equal food share
-    // and an equal tip share. A cash-declared tip is excluded from every
-    // member's own amount_paid here, same as the caller-only case before
-    // this fix — the whole tip still has to be collected in cash from
-    // whoever is physically at the table (bill-summary.tsx's own cash note
-    // tells THEM the full tipAmount, not a per-member slice of it), it's
-    // just never charged to any card either way.
-    const amount = perShareFood + (tipGivenInCash ? 0 : perShareTip);
+    // even split — every member, caller included, gets an equal POOLABLE
+    // share; their own locked amount (if any) is added back individually,
+    // untouched by how many members are in this group. tip_amount is
+    // recorded as its own independent column (2026-12-10 correction, see
+    // the 'full'-mode branch's own comment above for the full story) —
+    // amount_due/amount_paid are food-only unconditionally now, never
+    // tip-inclusive even when the tip rides the same card charge; nothing
+    // here is ever derived FROM another column.
+    const amount = perSharePoolable + memberLocked;
     return {
       payment_id: payment.id,
       participant_id: member.id,
@@ -371,8 +516,8 @@ Deno.serve(async (req) => {
       amount_paid: amount,
       status: "paid",
       paid_at: nowIso,
-      tip_amount: perShareTip,
-      tip_payment_method: perShareTip > 0 ? (tipGivenInCash ? "cash" : "card") : null,
+      tip_amount: memberTip,
+      tip_payment_method: memberTip > 0 ? (tipGivenInCash ? "cash" : "card") : null,
     };
   });
 
@@ -422,7 +567,11 @@ Deno.serve(async (req) => {
       .not("id", "in", `(${allMemberIds.join(",")})`);
     let everyoneElseSettled = true;
     for (const other of otherParticipants ?? []) {
-      const theirSubtotal = await computeParticipantSubtotal(admin, other.id);
+      // 2026-12-08: swapped for the item-share-aware wrapper — the real
+      // fix for "owns zero items ⇒ nothing to pay," since a participant can
+      // now owe money purely through an accepted item-share with zero
+      // owned items of their own.
+      const theirSubtotal = await computeParticipantAmountDue(admin, other.id);
       if (theirSubtotal === null) {
         everyoneElseSettled = false;
         break;

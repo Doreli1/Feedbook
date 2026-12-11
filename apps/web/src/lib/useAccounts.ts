@@ -30,6 +30,37 @@ export interface AccountOrderItem {
   // manager hasn't decided yet (request-order-item-cancellation's pending
   // path) — surfaced so the manager sees it needs a decision.
   pendingCancellationRequestId: string | null;
+  // "Split this item with table-mates" sync (2026-12-10, real feature —
+  // closes the Web Admin item-sharing gap flagged earlier this session).
+  // Set only on the ORDERER's own row, only once the share is RESOLVED with
+  // >=1 real acceptance (a still-pending or fully-declined request is
+  // exactly as poolable as one never proposed — same rule
+  // calculate_participant_amount_components itself uses, mirrored here).
+  // displayNumbers are the other diners' own AccountParticipant.displayNumber
+  // (a sub_account_number/ticket number) — staff identify diners by account
+  // number here, never by personal name (no name field exists on this
+  // surface at all, confirmed directly: AccountsScreen.tsx never reads
+  // user_profiles anywhere).
+  sharedWithDisplayNumbers: string[] | null;
+  // This diner's own prorated slice of lineTotal+modifierTotal once shared
+  // — null means "not shared, full lineTotal stands." The table renders the
+  // same struck-through-full/bold-prorated treatment mobile's own
+  // AccountScreen.tsx already ships.
+  proratedAmount: number | null;
+}
+
+// Synthetic row (2026-12-10) — a dish someone ELSE ordered and THIS
+// participant accepted into never appears in `participant.items` (that
+// array is built straight from order_items.participant_id, which is always
+// the orderer's own). Surfaced as its own list instead of forcing it into
+// the real per-item array, so ParticipantItemTable can render it with its
+// own distinct "(הוזמן ע״י X)" framing rather than pretending it's one of
+// this diner's own orders.
+export interface AcceptedSharedItem {
+  id: string;
+  dishName: string;
+  orderedByDisplayNumber: string;
+  myShare: number;
 }
 
 export interface AccountParticipant {
@@ -38,6 +69,13 @@ export interface AccountParticipant {
   // number instead, per PRD §5.1.5/App Flow §3.10 ("שורת בר מוצגת לפי
   // מספרי כרטיסי האיסוף... במקום מספרי חשבון-משנה אישיים").
   displayNumber: string;
+  // Real feature (2026-12-10, explicit user request) — the diner's own
+  // real name, as the level-2 table's new first column. Fetched via
+  // get_participant_display_names (user_profiles is owner-only RLS; this
+  // surface otherwise never reads it at all, by design — see that
+  // function's own migration comment). null while unresolved or for a bar
+  // ticket whose diner never signed in with a real profile.
+  displayName: string | null;
   items: AccountOrderItem[];
   // This diner's own share of the bill — sum of their own non-cancelled
   // items only (same exclusion rule as AccountRow.totalCost), 2026-10-21
@@ -79,6 +117,9 @@ export interface AccountParticipant {
   // row yet (nothing paid) or it's still 'pending'; 'paid' once their share
   // is settled. Real for the bar too — see tipAmount's own comment above.
   paymentStatus: 'open' | 'paid';
+  // Synthetic rows for every item this diner accepted into on someone
+  // ELSE's order (2026-12-10) — see AcceptedSharedItem's own comment.
+  acceptedSharedItems: AcceptedSharedItem[];
 }
 
 export interface AccountRow {
@@ -196,6 +237,15 @@ export function isAccountSettled(row: AccountRow): boolean {
   return row.paymentStatus === 'paid';
 }
 
+interface ItemShareRequestRow {
+  id: string;
+  orderer_participant_id: string;
+  status: 'pending' | 'resolved';
+  created_at: string;
+  item_share_request_items: { order_item_id: string }[];
+  item_share_invites: { invitee_participant_id: string; status: 'pending' | 'accepted' | 'declined' }[];
+}
+
 interface RawRow {
   id: string;
   status: AccountOrderItem['status'];
@@ -210,7 +260,7 @@ interface RawRow {
   orders: {
     id: string;
     bar_ticket_number: number | null;
-    session_participants: { id: string; sub_account_number: string } | null;
+    session_participants: { id: string; user_id: string | null; sub_account_number: string } | null;
     table_sessions: {
       id: string;
       status: 'open' | 'closed';
@@ -249,11 +299,11 @@ export function useAccounts(restaurantId: string | undefined) {
       await supabase.rpc('close_zero_balance_table_sessions', { p_restaurant_id: restaurantId });
     }
 
-    const [{ data }, { data: pendingRequests }, { data: paymentRows }, { data: zeroOrderBarSessions }, { data: allTableParticipants }] = await Promise.all([
+    const [{ data }, { data: pendingRequests }, { data: paymentRows }, { data: zeroOrderBarSessions }, { data: allTableParticipants }, { data: itemShareRequests }] = await Promise.all([
       supabase
         .from('order_items')
         .select(
-          'id, status, quantity, unit_price, cancellation_reason, dishes(name), dish_size_options(name), order_item_modifiers(price_delta_at_order, dish_modifier_options(name), modifier_option_serving_variants(name)), orders!inner(id, bar_ticket_number, session_participants(id, sub_account_number), table_sessions!inner(id, restaurant_id, status, session_account_number, opened_at, closed_at, tables(table_number, table_type)))',
+          'id, status, quantity, unit_price, cancellation_reason, dishes(name), dish_size_options(name), order_item_modifiers(price_delta_at_order, dish_modifier_options(name), modifier_option_serving_variants(name)), orders!inner(id, bar_ticket_number, session_participants(id, user_id, sub_account_number), table_sessions!inner(id, restaurant_id, status, session_account_number, opened_at, closed_at, tables(table_number, table_type)))',
         )
         .eq('orders.table_sessions.restaurant_id', restaurantId)
         .returns<RawRow[]>(),
@@ -263,19 +313,22 @@ export function useAccounts(restaurantId: string | undefined) {
         .eq('status', 'pending')
         .eq('order_items.orders.table_sessions.restaurant_id', restaurantId)
         .returns<{ id: string; order_item_id: string }[]>(),
-      // Always empty today (see totalTip/paymentMethod/paymentStatus's own
-      // comments on AccountRow/AccountParticipant) — fetched anyway so the
-      // columns work for free once Stage 6's real payment flow starts
-      // writing these rows.
       supabase
         .from('payments')
-        .select('session_id, payment_method, payment_participant_shares(participant_id, tip_amount, tip_payment_method, status), table_sessions!inner(restaurant_id)')
+        .select(
+          'session_id, payment_method, payment_participant_shares(participant_id, tip_amount, tip_payment_method, status), table_sessions!inner(restaurant_id)',
+        )
         .eq('table_sessions.restaurant_id', restaurantId)
         .returns<
           {
             session_id: string;
             payment_method: string | null;
-            payment_participant_shares: { participant_id: string; tip_amount: number; tip_payment_method: 'cash' | 'card' | null; status: 'pending' | 'paid' }[];
+            payment_participant_shares: {
+              participant_id: string;
+              tip_amount: number;
+              tip_payment_method: 'cash' | 'card' | null;
+              status: 'pending' | 'paid';
+            }[];
           }[]
         >(),
       // Real bug found 2026-11-05: the order_items-driven query above can
@@ -331,9 +384,25 @@ export function useAccounts(restaurantId: string | undefined) {
       // not session_participants; see scan-qr's own comment on why).
       supabase
         .from('session_participants')
-        .select('id, session_id, sub_account_number, left_at, table_sessions!inner(restaurant_id)')
+        .select('id, session_id, user_id, sub_account_number, left_at, table_sessions!inner(restaurant_id)')
         .eq('table_sessions.restaurant_id', restaurantId)
-        .returns<{ id: string; session_id: string; sub_account_number: string; left_at: string | null }[]>(),
+        .returns<{ id: string; session_id: string; user_id: string | null; sub_account_number: string; left_at: string | null }[]>(),
+      // "Split this item with table-mates" sync (2026-12-10) — Web Admin had
+      // ZERO awareness of this feature until now (confirmed directly: no
+      // query anywhere in this app ever touched these three tables).
+      // created_at is fetched for the same reason mobile's own
+      // itemShareMath.ts fetches it (findLiveOrdererRequestForItem's own
+      // comment there): a dish re-shared after an earlier fully-declined
+      // attempt leaves the dead request's own row sitting in the data
+      // forever (nothing ever deletes it) — picking the latest LIVE one by
+      // createdAt is what keeps that from being ambiguous.
+      supabase
+        .from('item_share_requests')
+        .select(
+          'id, orderer_participant_id, status, created_at, item_share_request_items(order_item_id), item_share_invites(invitee_participant_id, status), table_sessions!inner(restaurant_id)',
+        )
+        .eq('table_sessions.restaurant_id', restaurantId)
+        .returns<ItemShareRequestRow[]>(),
     ]);
 
     const pendingByItemId = new Map((pendingRequests ?? []).map((r) => [r.order_item_id, r.id]));
@@ -343,6 +412,10 @@ export function useAccounts(restaurantId: string | undefined) {
     const tipPaymentMethodByParticipantId = new Map<string, 'cash' | 'card' | null>();
     const paymentMethodByParticipantId = new Map<string, 'credit_card' | 'cash' | null>();
     const paymentStatusByParticipantId = new Map<string, 'open' | 'paid'>();
+    // Diner name column (2026-12-10) — participantKey -> user_id, resolved
+    // to a real display_name in one batched RPC call once every row has
+    // been processed (see get_participant_display_names's own call below).
+    const userIdByParticipantKey = new Map<string, string>();
     for (const p of paymentRows ?? []) {
       for (const share of p.payment_participant_shares ?? []) {
         totalTipBySessionId.set(p.session_id, (totalTipBySessionId.get(p.session_id) ?? 0) + Number(share.tip_amount));
@@ -436,7 +509,19 @@ export function useAccounts(restaurantId: string | undefined) {
         const tipPaymentMethod = !realParticipantId ? null : (tipPaymentMethodByParticipantId.get(realParticipantId) ?? null);
         const paymentMethod = !realParticipantId ? null : (paymentMethodByParticipantId.get(realParticipantId) ?? null);
         const paymentStatus = resolvedPaymentStatus(realParticipantId);
-        participant = { participantId: participantKey, displayNumber, items: [], totalCost: 0, tipAmount, tipPaymentMethod, paymentMethod, paymentStatus };
+        if (order.session_participants?.user_id) userIdByParticipantKey.set(participantKey, order.session_participants.user_id);
+        participant = {
+          participantId: participantKey,
+          displayNumber,
+          displayName: null,
+          items: [],
+          totalCost: 0,
+          tipAmount,
+          tipPaymentMethod,
+          paymentMethod,
+          paymentStatus,
+          acceptedSharedItems: [],
+        };
         sessionRow.participants.push(participant);
       }
 
@@ -457,6 +542,11 @@ export function useAccounts(restaurantId: string | undefined) {
         status: row.status,
         cancellationReason: row.cancellation_reason,
         pendingCancellationRequestId: pendingByItemId.get(row.id) ?? null,
+        // Filled in by the item-share pass below, once every item_items
+        // row has been pushed and every participant exists to attribute a
+        // synthetic row to.
+        sharedWithDisplayNumbers: null,
+        proratedAmount: null,
       });
 
       if (row.status === 'cancelled') {
@@ -519,16 +609,98 @@ export function useAccounts(restaurantId: string | undefined) {
       const sessionRow = bySession.get(sp.session_id);
       if (!sessionRow || sessionRow.isBar) continue;
       if (sessionRow.participants.some((p) => p.participantId === sp.id)) continue;
+      if (sp.user_id) userIdByParticipantKey.set(sp.id, sp.user_id);
       sessionRow.participants.push({
         participantId: sp.id,
         displayNumber: sp.sub_account_number,
+        displayName: null,
         items: [],
         totalCost: 0,
         tipAmount: tipByParticipantId.get(sp.id) ?? 0,
         tipPaymentMethod: tipPaymentMethodByParticipantId.get(sp.id) ?? null,
         paymentMethod: paymentMethodByParticipantId.get(sp.id) ?? null,
         paymentStatus: resolvedPaymentStatus(sp.id),
+        acceptedSharedItems: [],
       });
+    }
+
+    // Diner name column (2026-12-10, explicit user request) — one batched
+    // RPC call for every real diner across every session this refresh just
+    // built, instead of per-row lookups. get_participant_display_names
+    // itself re-checks the caller is genuinely staff at a restaurant this
+    // user has participated in — never a blind "look up any name" lookup.
+    const uniqueUserIds = [...new Set(userIdByParticipantKey.values())];
+    if (uniqueUserIds.length > 0) {
+      const { data: nameRows, error: nameError } = await supabase.rpc('get_participant_display_names', { p_user_ids: uniqueUserIds });
+      if (nameError) {
+        console.error('useAccounts: get_participant_display_names failed', nameError);
+      } else {
+        const displayNameByUserId = new Map((nameRows ?? []).map((r) => [r.user_id, r.display_name]));
+        for (const sessionRow of bySession.values()) {
+          for (const participant of sessionRow.participants) {
+            const userId = userIdByParticipantKey.get(participant.participantId);
+            participant.displayName = userId ? (displayNameByUserId.get(userId) ?? null) : null;
+          }
+        }
+      }
+    }
+
+    // "Split this item with table-mates" money sync (2026-12-10, real
+    // feature — Web Admin had ZERO awareness of this feature before this
+    // point, confirmed directly: no query anywhere in this app ever
+    // touched item_share_requests/item_share_invites). Mirrors mobile's own
+    // itemShareMath.ts exactly: a request only locks money in once
+    // 'resolved' with >=1 real acceptance (a still-pending or fully-
+    // declined request is exactly as poolable as one never proposed — same
+    // rule calculate_participant_amount_components itself uses
+    // server-side); the LATEST live (pending or has an acceptance) request
+    // per order_item wins, so a dish re-shared after an earlier fully-
+    // declined attempt doesn't fall back to that dead row (nothing ever
+    // deletes it — see mobile's own findLiveOrdererRequestForItem comment
+    // for the full story). Runs after every participant and every raw item
+    // exists (including zero-order ones from the merge above), so an
+    // accepted invitee can always be found regardless of fetch order.
+    const liveShareRequestByOrderItemId = new Map<string, ItemShareRequestRow>();
+    for (const req of itemShareRequests ?? []) {
+      const isLive = req.status === 'pending' || req.item_share_invites.some((i) => i.status === 'accepted');
+      if (!isLive) continue;
+      for (const { order_item_id } of req.item_share_request_items) {
+        const existing = liveShareRequestByOrderItemId.get(order_item_id);
+        if (!existing || new Date(req.created_at).getTime() > new Date(existing.created_at).getTime()) {
+          liveShareRequestByOrderItemId.set(order_item_id, req);
+        }
+      }
+    }
+    for (const sessionRow of bySession.values()) {
+      const displayNumberByParticipantId = new Map(sessionRow.participants.map((p) => [p.participantId, p.displayNumber]));
+      for (const participant of sessionRow.participants) {
+        for (const item of participant.items) {
+          if (item.status === 'cancelled') continue;
+          const liveRequest = liveShareRequestByOrderItemId.get(item.id);
+          const acceptedInvites = (liveRequest?.item_share_invites ?? []).filter((i) => i.status === 'accepted');
+          if (!liveRequest || liveRequest.status !== 'resolved' || acceptedInvites.length === 0) continue;
+          const rawTotal = (item.unitPrice + item.modifierTotal) * item.quantity;
+          const divisor = 1 + acceptedInvites.length;
+          const proratedAmount = Math.round((rawTotal / divisor) * 100) / 100;
+          // This item was already added at its full raw value in the main
+          // loop above (the common, unshared case) — replace that with the
+          // orderer's own prorated slice now that we know it's locked.
+          participant.totalCost += proratedAmount - rawTotal;
+          item.proratedAmount = proratedAmount;
+          item.sharedWithDisplayNumbers = acceptedInvites.map((i) => displayNumberByParticipantId.get(i.invitee_participant_id) ?? '—');
+          for (const invite of acceptedInvites) {
+            const inviteeParticipant = sessionRow.participants.find((p) => p.participantId === invite.invitee_participant_id);
+            if (!inviteeParticipant) continue; // every real session_participant has a row by now — defensive only
+            inviteeParticipant.totalCost += proratedAmount;
+            inviteeParticipant.acceptedSharedItems.push({
+              id: `${item.id}-${invite.invitee_participant_id}`,
+              dishName: item.dishName,
+              orderedByDisplayNumber: participant.displayNumber,
+              myShare: proratedAmount,
+            });
+          }
+        }
+      }
     }
 
     // Bottom-up, after every row has been processed and every participant's
@@ -636,6 +808,20 @@ export function useAccounts(restaurantId: string | undefined) {
       .on('postgres_changes', { event: '*', schema: 'public', table: 'order_items' }, () => void refresh())
       .on('postgres_changes', { event: '*', schema: 'public', table: 'order_item_cancellation_requests' }, () => void refresh())
       .on('postgres_changes', { event: '*', schema: 'public', table: 'table_sessions' }, () => void refresh())
+      // Item-sharing + payment sync (2026-12-10, real feature) — this
+      // screen used to only ever refresh on an order_items change, so a
+      // diner accepting a share, a payment completing, or a priced add-on
+      // getting added to an EXISTING item (order_item_modifiers — the same
+      // gap found live in mobile's own useAccountItems.ts realtime channel
+      // this same day) all sat stale here until the 15s poll below caught
+      // up. session_participants is included too — account_split_mode/
+      // billed_to_participant_id changes affect totalCost indirectly even
+      // though neither is displayed directly.
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'item_share_requests' }, () => void refresh())
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'item_share_invites' }, () => void refresh())
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'order_item_modifiers' }, () => void refresh())
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'payment_participant_shares' }, () => void refresh())
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'session_participants' }, () => void refresh())
       .subscribe();
     return () => void supabase.removeChannel(channel);
   }, [restaurantId, refresh]);

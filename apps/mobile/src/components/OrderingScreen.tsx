@@ -4,6 +4,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useRouter } from 'expo-router';
 import { AccountScreen } from './account/AccountScreen';
 import { useAccountItems } from './account/useAccountItems';
+import { useItemShares } from './account/useItemShares';
 import { useSessionParticipants } from './account/useSessionParticipants';
 import { AvailabilityNoticeBanner, type AvailabilityNotice } from './AvailabilityNoticeBanner';
 import { BillSummaryModal } from '../../app/bill-summary';
@@ -81,6 +82,11 @@ export function OrderingScreen() {
   const { items: accountItems } = useAccountItems(sessionId);
   const { participants: accountParticipants, refresh: refreshAccountParticipants } = useSessionParticipants(sessionId);
   const participantId = useTableSessionStore((s) => s.participantId);
+  // Same "one shared long-lived instance" reasoning as the two hooks above
+  // (2026-12-03, "split this item with table-mates" feature) — AccountScreen
+  // and BillSummaryModal both need live item-share state for their own
+  // totals/payment-blocking checks.
+  const { requests: itemShareRequests, requestByOrderItemId: itemShareRequestByOrderItemId } = useItemShares(sessionId, participantId);
   const restaurantId = useTableSessionStore((s) => s.restaurantId);
   const isBarTable = useTableSessionStore((s) => s.tableType === 'bar');
   const hasHydrated = useTableSessionStore((s) => s.hasHydrated);
@@ -220,7 +226,13 @@ export function OrderingScreen() {
         )}
         {activeTab === 'orders' && <OrderTracker focusRequest={orderFocus} onFocusHandled={() => setOrderFocus(null)} />}
         {activeTab === 'account' && (
-          <AccountScreen onRequestBillSummary={() => setBillSummaryOpen(true)} participants={accountParticipants} items={accountItems} />
+          <AccountScreen
+            onRequestBillSummary={() => setBillSummaryOpen(true)}
+            participants={accountParticipants}
+            items={accountItems}
+            itemShareRequests={itemShareRequests}
+            itemShareRequestByOrderItemId={itemShareRequestByOrderItemId}
+          />
         )}
       </Animated.View>
 
@@ -287,6 +299,7 @@ export function OrderingScreen() {
           participants={accountParticipants}
           items={accountItems}
           refreshParticipants={refreshAccountParticipants}
+          itemShareRequests={itemShareRequests}
         />
       )}
     </View>

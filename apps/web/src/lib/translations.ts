@@ -517,6 +517,17 @@ const translations = {
     accountsColumnTip: 'טיפ',
     accountsColumnCredit: 'סה"כ אשראי',
     accountsColumnCash: 'סה"כ מזומן',
+    // "Split this item with table-mates" Web Admin sync (2026-12-10) —
+    // diners are identified by account/ticket number here, never by
+    // personal name (this surface has no name field anywhere — confirmed
+    // directly). ParticipantItemTable's own per-item row.
+    // First column of the level-2 (per-diner) table (2026-12-10, explicit
+    // user request) — the one place this surface reads a diner's real name
+    // at all; see AccountParticipant.displayName's own comment.
+    accountsColumnDinerName: 'שם הסועד',
+    accountsSharedWithLabel: 'משותף עם: חשבון {numbers}',
+    accountsOrderedByLabel: 'הוזמן ע"י חשבון {number}',
+    accountsYourShareLabel: 'חלקך',
     accountsPaymentMethodCreditCard: 'כרטיס אשראי',
     accountsPaymentMethodCash: 'מזומן',
     accountsSummaryTimeLabel: 'שעת פתיחה',
@@ -1284,6 +1295,10 @@ const translations = {
     accountsColumnTip: 'Tip',
     accountsColumnCredit: 'Total credit',
     accountsColumnCash: 'Total cash',
+    accountsColumnDinerName: 'Diner name',
+    accountsSharedWithLabel: 'Shared with: account {numbers}',
+    accountsOrderedByLabel: 'Ordered by account {number}',
+    accountsYourShareLabel: 'Your share',
     accountsPaymentMethodCreditCard: 'Credit card',
     accountsPaymentMethodCash: 'Cash',
     accountsSummaryTimeLabel: 'Opened at',

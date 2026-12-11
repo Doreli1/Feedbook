@@ -100,6 +100,11 @@ const translations = {
     // Biometric/device-PIN gate shown before entering set-new-password.tsx
     // (2026-11-15, explicit request) — see profile.tsx's own comment.
     changePasswordAuthPrompt: 'אמתו את זהותכם כדי להמשיך לשינוי הסיסמה',
+    // Biometric/device-PIN gate shown before confirm-card-payment actually
+    // fires (2026-12-08, explicit user request) — same pattern as
+    // changePasswordAuthPrompt above, see bill-summary.tsx's own
+    // handlePayButtonPress for the full reasoning.
+    paymentAuthPrompt: 'אמתו את זהותכם כדי להשלים את התשלום',
     // Real feature (2026-11-30, explicit user request) — see
     // user_profiles.gender's own migration comment for why a self-reported
     // field, not OAuth, is the source. Shown once right after a brand-new
@@ -427,6 +432,7 @@ const translations = {
     lockedReviewCodeExplanation:
       'קוד בן 4 ספרות לאימות בעת כתיבת חוות דעת למנות שהזמנתם — יחד עם מספר החשבון האישי שלכם.',
     accountStripTableLabel: 'מספר שולחן',
+    accountStripNameLabel: 'שם סועד',
     accountStripGeneralLabel: 'חשבון כללי',
     accountStripPersonalLabel: 'חשבון אישי',
     accountStripCodeLabel: 'קוד חשבון',
@@ -443,7 +449,6 @@ const translations = {
     accountColumnQuantity: 'כמות',
     accountColumnUnitPrice: "מחיר ליח'",
     accountColumnTotalPrice: 'מחיר כללי',
-    accountColumnMember: 'חבר חשבון',
     accountTotalLabel: 'סך עלות',
     // Shown above "סגרו חשבון"/"בקשו חשבון", mirrored opposite the
     // call-waiter trigger, only on "חשבון כללי" (2026-11-30, explicit user
@@ -461,9 +466,6 @@ const translations = {
     // when "סגרו חשבון" is tapped with a real balance outstanding, replacing
     // the earlier plain "coming soon" modal with a real pre-payment review
     // screen, per the real mockup supplied for it.
-    billSummaryAccountLabel: 'חשבון האישי שלכם:',
-    billSummaryTableNumberLabel: 'שולחן מספר:',
-    billSummaryGuestNameLabel: 'שם האורח:',
     billSummaryAddFriendCaption: 'הוסיפו חברים לחשבון האישי',
     // "הוספת חבר לחשבון האישי" picker (2026-11-15, real feature) — opened
     // from the carousel's own "+" on this screen specifically (see
@@ -498,6 +500,15 @@ const translations = {
     // the English value right below is still live, since English's singular
     // "they" needs no gendering.
     personalAccountLinkRequestMessage: '{name} מבקש/ת להוסיף אותך לחשבון האישי שלו/ה, כך שהוא/היא ישלם/תשלם עבורך (או שתתחלק איתו/ה שווה בשווה). לאשר?',
+    // Real key present for parity only — GlobalBillingLinkListener.tsx
+    // always uses buildPersonalAccountMergeRequestMessageHe (its own
+    // hand-written gendered builder) for Hebrew, same as
+    // personalAccountLinkRequestMessage above already does for its own
+    // flow; this plain key is only ever actually rendered in English.
+    personalAccountMergeRequestMessageAsTarget:
+      '{name} מבקש/ת להצטרף לחשבון המשותף שלך עם {otherName}. אם תאשר/י (וגם {otherName} יאשר/תאשר), תצטרפו שלושתכם לחשבון אחד בחלוקה שווה. לאשר?',
+    personalAccountMergeRequestMessageAsOwner:
+      '{name} מבקש/ת להצטרף לחשבון המשותף שלך עם {otherName}. אם תאשר/י (וגם {otherName} יאשר/תאשר), החלוקה תהפוך לשווה בין שלושתכם — אתה/את נשאר/ת בעל/ת החשבון. לאשר?',
     personalAccountLinkApproveButton: 'אשר',
     personalAccountLinkDeclineButton: 'סרב',
     personalAccountLinkRequestFailedTitle: 'לא הצלחנו לעדכן',
@@ -511,6 +522,24 @@ const translations = {
     addAccountMembersConfirm: 'אישור',
     addAccountMembersFailedTitle: 'לא הצלחנו להוסיף',
     addAccountMembersFailedMessage: 'משהו השתבש בהוספת החברים לחשבון. נסו שוב בעוד רגע.',
+    // "Joining someone already linked to a personal account" (2026-12-08,
+    // explicit user request) — the picker used to hide these candidates
+    // entirely; shown now, with this note naming who they're already
+    // linked to, in their own section with a dedicated tap target (not a
+    // checkbox) that starts the merge-request flow below.
+    addAccountMembersAlreadyLinkedLabel: 'כבר מקושר/ת לחשבון של {name}',
+    mergeWarningTitle: 'כבר מקושר/ת לחשבון אחר',
+    mergeWarningMessage: '{name} כבר מקושר/ת לחשבון המשותף של {ownerName}. להמשיך בכל זאת? אם שניכם תאשרו, תצטרפו שלושתכם לחשבון אחד בחלוקה שווה.',
+    // ALREADY_LINKED_UNMERGEABLE — the narrow supported case doesn't apply
+    // (the existing owner has another dependent besides the target, or
+    // this diner already owns/belongs to a group of their own). Explains
+    // the real limitation and the actual way out, not just "failed".
+    mergeUnmergeableTitle: 'לא ניתן לאחד קבוצות',
+    mergeUnmergeableMessage: 'אי אפשר לאחד שתי קבוצות חיוב קיימות. כדי להצטרף, יש לפרק קודם את החשבון המשותף הקיים (לחזור לחשבון אישי נפרד לכל אחד), ולנסות שוב.',
+    mergeProposeFailedTitle: 'לא הצלחנו לשלוח את הבקשה',
+    mergeProposeFailedMessage: 'משהו השתבש בשליחת הבקשה. נסו שוב בעוד רגע.',
+    mergeRequestSentTitle: 'הבקשה נשלחה',
+    mergeRequestSentMessage: 'הבקשה נשלחה ל-{name} ולבעל/ת החשבון המשותף שלו/ה. ההצטרפות תתבצע רק אחרי ששניהם יאשרו.',
     // "!" info button next to the heading above the carousel (2026-11-15,
     // explicit request) — same small light-blue circle + information-outline
     // icon convention as AccountScreen.tsx's own info button, explaining
@@ -518,13 +547,21 @@ const translations = {
     // explains.
     addAccountMembersInfoTitle: 'מה זה אומר להוסיף חבר לחשבון האישי?',
     addAccountMembersInfoExplanation: 'כשתוסיפו חברים אחרים מהשולחן לחשבון האישי שלכם, ההזמנות שלהם יצטרפו לחשבון שלכם — כך תוכלו לשלם עבורם, או לחלק את הסכום שווה בשווה ביניכם.',
-    billSummaryDinerLineLabel: 'סועד {n}',
-    // Replaces "סועד {n}" for this exact line once a combined group exists
-    // (2026-11-15, explicit request — "סועד 1" right above "ההזמנה המשותפת
-    // (X סועדים)" read ambiguously, as if the "1" and the "X" were both
-    // counting diners instead of one being a position and the other a
-    // count). "סועד {n}" itself is left untouched for the solo case, where
-    // there's nothing below it to conflict with.
+    // Real fix (2026-12-08, explicit user request): the solo (no personal-
+    // account-group) case never showed an explicit "amount before tip"
+    // row at all — it jumped straight from the itemized own-order/shared-
+    // items lines to the tip row, unlike the group case's own parallel
+    // "ההזמנה המשותפת"/"החלק שלך" pair. Mirrors that pair's role for a
+    // solo diner: the one explicit total-before-tip line, right before
+    // billSummaryTipTitle.
+    billSummaryOverallTotalLabel: 'הסכום הכללי',
+    // Real fix (2026-12-08, explicit user request, second pass) — the
+    // whole "Price breakdown" card's own title, same text TYPE and SIZE as
+    // billSummaryTipTitle's own real CARD-title usage (text-lg font-bold)
+    // — not that same key's plain-row usage inside this card, which stays
+    // unbolded on purpose. Sits above every row in the card, including the
+    // sharing-headcount line and the top "הסכום האישי שלך" line.
+    billSummaryBreakdownTitle: 'פירוט החיובים',
     // "סכום", not "הזמנה" (2026-11-15, explicit correction) — this line (and
     // its two siblings below) is a money figure to pay, not a description of
     // what was ordered.
@@ -533,6 +570,16 @@ const translations = {
     // של {name}", not a bare name, so it reads as one itemized list with
     // billSummaryMyOwnOrderLabel above it, same "סכום" convention.
     billSummaryMemberOrderLabel: 'הסכום של {name}',
+    // 'full'-split only (2026-12-10, explicit user request, reworded second
+    // pass) — one row per dish renders right under it (bill-summary.tsx's
+    // otherGroupMembers), same one-row-per-dish shape as
+    // sharedItemsSectionTitle's own section, just framed for a THIRD party
+    // who isn't part of that specific share: these dishes ARE genuinely
+    // included in the combined total the owner is paying (unlike the
+    // original "not included" wording, which was wrong for this mode) —
+    // they're just not something the two of you actually split together.
+    // Never names the other party — amount only.
+    includedItemShareSectionTitle: 'כלול בתשלום',
     billSummaryTotalLabel: 'מחיר',
     // Real split/full-payment choice (2026-11-15, replaces the old
     // "coming soon" placeholder) — shown only once at least one friend has
@@ -599,6 +646,20 @@ const translations = {
     // is filled in gendered ("מוסיף"/"מוסיפה"/"מוסיף/ה") from the owner's own
     // real gender when set — see this screen's own replace() call.
     billSummaryOwnerAddingMemberBlocksPaymentMessage: '{name} {addingVerb} כרגע חבר נוסף לחשבון המשותף. התשלום מושהה עד שהבקשה תיענה, כדי שהחלוקה השווה תישאר הוגנת לכולם.',
+    // "Split this item with table-mates" Phase 2 (2026-12-08) — shown
+    // whenever ANY member of this combined group (not just the viewer) has
+    // a shared item still awaiting a response, mirroring the server-side
+    // guard confirm-card-payment/confirm-cash-payment now enforce. Read-
+    // only, same as billSummaryOwnerAddingMemberBlocksPaymentMessage — the
+    // actual cancel action lives on AccountScreen.tsx's own per-dish icon,
+    // not here.
+    billSummaryItemSharePendingBlocksPaymentMessage: 'לא ניתן לבצע תשלום כל עוד יש מנה משותפת הממתינה לתשובה. בטלו את השיתוף במסך "ניהול חשבון", או המתינו לתשובת החבר.',
+    // "Split this item with table-mates" Phase 2 continued (2026-12-08,
+    // explicit user request, live report) — per-dish label inside the new
+    // "פריטים משותפים" breakdown section, orderer's own side only
+    // (reuses the existing sharedItemsFromLabel for the invitee's own
+    // side — same concept, no need for a second new key there).
+    billSummaryItemShareSharedWithLabel: 'משותף עם {name}',
     cancelPendingRequestButton: 'ביטול הבקשה',
     // Real bug found live (2026-11-25): a dependent whose group owner picked
     // "תשלום מלא עליי" still saw the regular pay flow (tip choice, payment
@@ -717,6 +778,60 @@ const translations = {
     cancellationWindowUnset: 'מדיניות הביטול של מסעדה זו תפורסם בקרוב.',
     cancellationWindowVariesNote: 'משך הזמן לביטול הזמנה נקבע על ידי כל מסעדה בנפרד, ועשוי להשתנות בין מסעדה למסעדה.',
     tapToEnlarge: 'הגדלה',
+    // "Split this item with table-mates" (2026-12-03, explicit user
+    // request) — a share icon per item row in AccountScreen's personal tab,
+    // opening a picker of every active table member (not just the diner's
+    // own linked account group, the explicit scope decision for this
+    // feature), with consent required from each invitee before it affects
+    // their own, separate bill.
+    itemShareIconLabel: 'שיתוף',
+    itemShareIconAccessibilityLabel: 'שיתוף פריט עם חברי שולחן',
+    itemSharePickerTitle: 'שיתוף פריט',
+    itemSharePickerTitlePlural: 'שיתוף פריטים',
+    itemSharePickerInstruction: 'בחרו עם מי מחברי השולחן לחלק את עלות הפריט הזה שווה בשווה. כל מי שתבחרו יצטרך לאשר בעצמו.',
+    itemSharePickerInstructionPlural: 'בחרו עם מי מחברי השולחן לחלק את עלות הפריטים האלה שווה בשווה. כל מי שתבחרו יצטרך לאשר בעצמו.',
+    itemSharePickerEditTitle: 'ניהול שיתוף',
+    itemSharePickerEditInstruction: 'סמנו כדי להוסיף חבר לשיתוף, או בטלו סימון כדי להסיר מישהו ממנו. כל שינוי שתבחרו יישלח ברגע שתעדכנו.',
+    itemSharePickerEditConfirm: 'עדכנו שיתוף',
+    itemSharePickerEditFailedTitle: 'עדכון השיתוף נכשל',
+    itemSharePickerEditFailedMessage: 'לא הצלחנו לעדכן את השיתוף. נסו שוב.',
+    itemSharePickerEmpty: 'אין כרגע חברי שולחן זמינים לשיתוף.',
+    itemSharePickerSelectAll: 'בחרו את כולם',
+    itemSharePickerConfirm: 'שלחו בקשת שיתוף',
+    itemSharePickerFailedTitle: 'שיתוף הפריט נכשל',
+    itemSharePickerFailedMessage: 'לא הצלחנו לשלוח את בקשת השיתוף. נסו שוב.',
+    itemSharePickerAlreadySharedMessage: 'הפריט הזה כבר משותף או ממתין לאישור שיתוף.',
+    itemSharePickerParticipantLeftMessage: 'אחד מהחברים שבחרתם כבר שילם ועזב.',
+    itemShareStatusPendingLabel: 'ממתין לאישור שיתוף',
+    itemShareStatusResolvedLabel: 'משותף',
+    itemShareStatusDeclinedLabel: 'סירב/ה לשתף',
+    itemShareRequestTitle: 'בקשת שיתוף פריט',
+    itemShareRequestMessage: '{name} מבקש/ת לחלק איתך שווה בשווה פריט מההזמנה. לאשר?',
+    itemShareRequestFailedTitle: 'השליחה נכשלה',
+    itemShareRequestFailedMessage: 'לא הצלחנו לשלוח את התשובה שלכם. נסו שוב.',
+    itemShareUnknownItemLabel: 'פריט מההזמנה',
+    itemShareMultipleItemsLabel: '{count} פריטים מההזמנה',
+    itemShareSelectionCountLabel: '{count} מנות נבחרו לשיתוף',
+    paymentBlockedByItemShareMessage: 'לא ניתן לבצע תשלום כל עוד יש בקשת שיתוף פריט הממתינה לאישור.',
+    sharedItemsSectionTitle: 'פריטים משותפים',
+    // Real fix (2026-12-08, explicit user request): "שותף/ה" used to be a
+    // hardcoded slash-notation placeholder regardless of the orderer's
+    // actual gender — {sharedVerb} is filled in gendered ("שותף"/"שותפה"/
+    // "שותף/ה" when unset) from that participant's own real gender, same
+    // pickGendered-by-hand convention as every other gendered verb in this
+    // app (see e.g. billSummaryOwnerAddingMemberBlocksPaymentMessage's own
+    // {addingVerb}). English has no equivalent gendering, so its own
+    // string below has no {sharedVerb} token — the .replace() call for it
+    // is simply a no-op there.
+    sharedItemsFromLabel: '{sharedVerb} על ידי {name}',
+    sharedItemsFullPriceLabel: 'מחיר מלא',
+    sharedItemsMyShareLabel: 'החלק שלי',
+    sharedItemsCancelButton: 'ביטול שיתוף',
+    sharedItemsCancelConfirmTitle: 'לבטל את השיתוף?',
+    sharedItemsCancelConfirmMessageInvitee: 'תחזרו לשלם על החשבון שלכם בעצמכם, בלי להשתתף בפריט הזה. מי ששיתף אתכם אותו יקבל הודעה.',
+    sharedItemsCancelFailedTitle: 'ביטול השיתוף נכשל',
+    sharedItemsCancelFailedMessage: 'לא הצלחנו לבטל את השיתוף. נסו שוב.',
+    itemSharePendingCancelNoticeMessage: 'בקשת השיתוף עדיין ממתינה לאישור. התחרטתם? אפשר לבטל אותה בכל שלב, כל עוד היא לא נענתה.',
   },
   en: {
     back: 'Back',
@@ -801,6 +916,7 @@ const translations = {
     editProfile: 'Edit profile',
     changePassword: 'Change password',
     changePasswordAuthPrompt: 'Verify your identity to continue to change your password',
+    paymentAuthPrompt: 'Verify your identity to complete the payment',
     genderFieldLabel: 'Gender',
     genderPromptTitle: 'How should we address you?',
     genderPromptMessage: 'So personal messages in the app are phrased correctly, tell us how to address you. You can also skip this and set it later here in your profile.',
@@ -1037,6 +1153,7 @@ const translations = {
     lockedReviewCodeExplanation:
       'A 4-digit code used to verify you when writing a review for dishes you ordered — together with your personal account number.',
     accountStripTableLabel: 'Table number',
+    accountStripNameLabel: 'Diner name',
     accountStripGeneralLabel: 'General account',
     accountStripPersonalLabel: 'Personal account',
     accountStripCodeLabel: 'Account code',
@@ -1053,15 +1170,11 @@ const translations = {
     accountColumnQuantity: 'Qty',
     accountColumnUnitPrice: 'Unit price',
     accountColumnTotalPrice: 'Total price',
-    accountColumnMember: 'Account member',
     accountTotalLabel: 'Total',
     accountGeneralTotalLabel: 'General account total',
     requestBillButton: 'Close the bill',
     endVisitButton: 'End visit',
     endVisitFreeTooltip: 'You can end your visit whenever it suits you.',
-    billSummaryAccountLabel: 'Your personal account:',
-    billSummaryTableNumberLabel: 'Table number:',
-    billSummaryGuestNameLabel: 'Guest name:',
     billSummaryAddFriendCaption: 'Add members to your personal account',
     addAccountMembersTitle: 'Add members to your personal account',
     addAccountMembersInstruction: "Choose which diners at the table you'd like to add to your account. This sends a request — it only takes effect once the diner approves it themselves.",
@@ -1072,6 +1185,10 @@ const translations = {
     billingLinkCancelFailedMessage: 'Something went wrong cancelling this. Please try again in a moment.',
     personalAccountLinkRequestTitle: 'Personal account request',
     personalAccountLinkRequestMessage: "{name} wants to add you to their personal account, so they'll pay for you (or you'll split evenly). Approve?",
+    personalAccountMergeRequestMessageAsTarget:
+      '{name} wants to join your shared account with {otherName}. If you approve (and {otherName} does too), all three of you will join one account with an even split. Approve?',
+    personalAccountMergeRequestMessageAsOwner:
+      '{name} wants to join your shared account with {otherName}. If you approve (and {otherName} does too), the split will become even among all three of you — you stay the owner. Approve?',
     personalAccountLinkApproveButton: 'Approve',
     personalAccountLinkDeclineButton: 'Decline',
     personalAccountLinkRequestFailedTitle: "We couldn't update this",
@@ -1082,11 +1199,24 @@ const translations = {
     addAccountMembersConfirm: 'Confirm',
     addAccountMembersFailedTitle: "We couldn't add them",
     addAccountMembersFailedMessage: 'Something went wrong adding them to your account. Please try again in a moment.',
+    addAccountMembersAlreadyLinkedLabel: 'Already linked to {name}’s account',
+    mergeWarningTitle: 'Already linked to another account',
+    mergeWarningMessage:
+      '{name} is already linked to {ownerName}’s shared account. Continue anyway? If you both approve, all three of you will join one account with an even split.',
+    mergeUnmergeableTitle: "Can't merge groups",
+    mergeUnmergeableMessage:
+      "Merging two existing billing groups isn't supported. To join, the existing shared account needs to be split back into separate personal accounts first, then try again.",
+    mergeProposeFailedTitle: "We couldn't send the request",
+    mergeProposeFailedMessage: 'Something went wrong sending the request. Please try again in a moment.',
+    mergeRequestSentTitle: 'Request sent',
+    mergeRequestSentMessage: "The request was sent to {name} and the owner of their shared account. Joining only happens once both of them approve.",
     addAccountMembersInfoTitle: 'What does adding a member to your personal account mean?',
     addAccountMembersInfoExplanation: "When you add other members from the table to your personal account, their orders become part of your account — so you can pay for them, or split the total evenly between you.",
-    billSummaryDinerLineLabel: 'Diner {n}',
+    billSummaryOverallTotalLabel: 'Overall total',
+    billSummaryBreakdownTitle: 'Billing breakdown',
     billSummaryMyOwnOrderLabel: 'Your own amount',
     billSummaryMemberOrderLabel: "{name}'s amount",
+    includedItemShareSectionTitle: 'Included in the payment',
     billSummaryTotalLabel: 'Total',
     billSummarySplitEquallyButton: 'Split equally between everyone',
     billSummaryPayFullForGroupButton: "It's on me",
@@ -1103,6 +1233,8 @@ const translations = {
     billSummaryCustomTipMinimumRequiredHint: 'Enter an amount of at least 5% of the bill (₪{amount}) to continue.',
     billSummaryPendingRequestBlocksPaymentMessage: 'You can’t pay while a friend request is still awaiting approval. Cancel it to pay on your own, or wait for your friend’s answer.',
     billSummaryOwnerAddingMemberBlocksPaymentMessage: '{name} is currently adding another friend to the shared account. Payment is paused until the request is answered, so the even split stays fair for everyone.',
+    billSummaryItemSharePendingBlocksPaymentMessage: 'You can’t pay while a shared item is still awaiting a response. Cancel the share on the account screen, or wait for your friend’s answer.',
+    billSummaryItemShareSharedWithLabel: 'Shared with {name}',
     cancelPendingRequestButton: 'Cancel request',
     billSummaryOwnerCoversInFullMessage: '{name} chose to cover the whole combined bill — there’s nothing for you to pay. If you’d rather pay on your own, you can cancel and pay just your own share.',
     billSummaryTipCustomAmountTooLowMessage: 'Thanks for choosing your own tip amount! Please make it at least 5% of the bill (₪{amount}), so it really helps the team.',
@@ -1170,6 +1302,45 @@ const translations = {
     cancellationWindowUnset: "This restaurant's cancellation policy will be published soon.",
     cancellationWindowVariesNote: "The cancellation window is set by each restaurant individually, and may vary from one restaurant to another.",
     tapToEnlarge: 'Enlarge',
+    itemShareIconLabel: 'Share',
+    itemShareIconAccessibilityLabel: 'Share item with table-mates',
+    itemSharePickerTitle: 'Share this item',
+    itemSharePickerTitlePlural: 'Share these items',
+    itemSharePickerInstruction: "Pick which table-mates to split this item's cost with evenly. Everyone you pick will need to approve it themselves.",
+    itemSharePickerInstructionPlural: "Pick which table-mates to split the cost of these items with evenly. Everyone you pick will need to approve it themselves.",
+    itemSharePickerEditTitle: 'Manage share',
+    itemSharePickerEditInstruction: "Check someone to add them to the share, or uncheck someone to remove them. Any change you make is sent the moment you update.",
+    itemSharePickerEditConfirm: 'Update share',
+    itemSharePickerEditFailedTitle: "Couldn't update the share",
+    itemSharePickerEditFailedMessage: "We couldn't update the share. Please try again.",
+    itemSharePickerEmpty: 'No table-mates are available to share with right now.',
+    itemSharePickerSelectAll: 'Select all',
+    itemSharePickerConfirm: 'Send share request',
+    itemSharePickerFailedTitle: "Couldn't share this item",
+    itemSharePickerFailedMessage: "We couldn't send the share request. Please try again.",
+    itemSharePickerAlreadySharedMessage: 'This item is already shared or has a pending share request.',
+    itemSharePickerParticipantLeftMessage: 'One of the people you selected has already paid and left.',
+    itemShareStatusPendingLabel: 'Share request pending',
+    itemShareStatusResolvedLabel: 'Shared',
+    itemShareStatusDeclinedLabel: 'Declined to share',
+    itemShareRequestTitle: 'Item share request',
+    itemShareRequestMessage: '{name} wants to split an item from the order with you evenly. Approve?',
+    itemShareRequestFailedTitle: 'Could not send',
+    itemShareRequestFailedMessage: "We couldn't send your response. Please try again.",
+    itemShareUnknownItemLabel: 'an item from the order',
+    itemShareMultipleItemsLabel: '{count} items from the order',
+    itemShareSelectionCountLabel: '{count} dishes selected to share',
+    paymentBlockedByItemShareMessage: 'Payment is disabled while an item-share request is still pending approval.',
+    sharedItemsSectionTitle: 'Shared items',
+    sharedItemsFromLabel: 'Shared by {name}',
+    sharedItemsFullPriceLabel: 'Full price',
+    sharedItemsMyShareLabel: 'My share',
+    sharedItemsCancelButton: 'Cancel share',
+    sharedItemsCancelConfirmTitle: 'Cancel this share?',
+    sharedItemsCancelConfirmMessageInvitee: "You'll go back to paying for your own order only, with no part of this item. Whoever shared it with you will be notified.",
+    sharedItemsCancelFailedTitle: "Couldn't cancel the share",
+    sharedItemsCancelFailedMessage: "We couldn't cancel the share. Please try again.",
+    itemSharePendingCancelNoticeMessage: "This share request is still awaiting approval. Changed your mind? You can cancel it any time before it's answered.",
   },
 } as const;
 

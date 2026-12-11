@@ -81,6 +81,17 @@ export function useNotifications(userId: string | undefined, sessionId: string |
       // because this query was actually scoped correctly.
       .neq('type', 'payment_completed')
       .neq('type', 'billing_link_cancelled')
+      // Real request (2026-12-06): "split this item with table-mates"
+      // duplicated the same notice on both the live approve/decline modal
+      // (GlobalItemShareListener) AND this bell for the invitee — excluded
+      // entirely here, same as the two types above, since the modal is
+      // already the real UI for it and nothing else should show it.
+      // item_share_resolved (the ORDERER's own "they accepted/declined/
+      // cancelled" notice) moves to the mail icon instead
+      // (usePaymentNotifications.ts) — same "current-visit-only" shape as
+      // billing_link_cancelled, not a bare bell item either.
+      .neq('type', 'item_share_requested')
+      .neq('type', 'item_share_resolved')
       .order('sent_at', { ascending: false })
       .limit(50)
       .returns<RawRow[]>();

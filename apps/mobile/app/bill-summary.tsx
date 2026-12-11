@@ -4,16 +4,20 @@ import { KeyboardAwareScrollView } from 'react-native-keyboard-aware-scroll-view
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useRouter } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
+import * as LocalAuthentication from 'expo-local-authentication';
 import { AppHeader, HeaderBackButton, HeaderMailIcon, HeaderMenu } from '../src/components/AppHeader';
 import { FeedbookWordmark } from '../src/components/FeedbookWordmark';
 import { ErrorModal } from '../src/components/ErrorModal';
+import { ConfirmModal } from '../src/components/ConfirmModal';
 import { CallWaiterModals, useCallWaiter } from '../src/components/CallWaiterButton';
 import { ParticipantsRow, StripCell } from '../src/components/account/AccountScreen';
 import { useAccountItems, type AccountItem } from '../src/components/account/useAccountItems';
 import { useSessionParticipants, type SessionParticipant } from '../src/components/account/useSessionParticipants';
+import { useItemShares, type ItemShareRequest } from '../src/components/account/useItemShares';
 import { extractFunctionErrorCode } from '../src/lib/functionError';
 import { goBackOrHome } from '../src/lib/goBackOrHome';
 import { useI18n, visualRowDirection, physicalReadingStart } from '../src/lib/i18n';
+import { computeEffectiveAmountComponents, computeItemShareLines, hasUnresolvedItemShare, type ItemShareLine } from '../src/lib/itemShareMath';
 import { formatPrice } from '../src/lib/formatPrice';
 import { supabase } from '../src/lib/supabase';
 import { useTableSessionStore } from '../src/lib/tableSessionStore';
@@ -108,6 +112,7 @@ export function BillSummaryModal({
   participants: participantsProp,
   items: itemsProp,
   refreshParticipants: refreshParticipantsProp,
+  itemShareRequests: itemShareRequestsProp,
 }: {
   onClose?: () => void;
   // Normally supplied by OrderingScreen.tsx (2026-11-30, explicit user
@@ -123,6 +128,12 @@ export function BillSummaryModal({
   participants?: SessionParticipant[];
   items?: AccountItem[];
   refreshParticipants?: () => Promise<void> | void;
+  // "Split this item with table-mates" Phase 2 (2026-12-08) — same
+  // optional/fallback shape as participants/items above: normally supplied
+  // by OrderingScreen.tsx's own long-lived useItemShares instance (already
+  // shared with AccountScreen.tsx); the standalone-route fallback below
+  // only actually fetches when this is missing.
+  itemShareRequests?: ItemShareRequest[];
 }) {
   const router = useRouter();
   const dismiss = onClose ?? (() => goBackOrHome(router));
@@ -136,6 +147,7 @@ export function BillSummaryModal({
   const tableNumber = useTableSessionStore((s) => s.tableNumber);
   const sessionAccountNumber = useTableSessionStore((s) => s.sessionAccountNumber);
   const subAccountNumber = useTableSessionStore((s) => s.subAccountNumber);
+  const reviewVerificationCode = useTableSessionStore((s) => s.reviewVerificationCode);
   const isBarTable = useTableSessionStore((s) => s.tableType === 'bar');
   const barTicketNumber = useTableSessionStore((s) => s.barTicketNumber);
   const clearTableSession = useTableSessionStore((s) => s.clearTableSession);
@@ -155,6 +167,8 @@ export function BillSummaryModal({
   const fallbackParticipants = useSessionParticipants(participantsProp ? null : sessionId);
   const participants = participantsProp ?? fallbackParticipants.participants;
   const refreshParticipants = refreshParticipantsProp ?? fallbackParticipants.refresh;
+  const fallbackItemShares = useItemShares(itemShareRequestsProp ? null : sessionId, participantId);
+  const itemShareRequests = itemShareRequestsProp ?? fallbackItemShares.requests;
   const me = participants.find((p) => p.participantId === participantId);
 
   // Real bug found live (2026-11-25): a diner ADDED to someone else's
@@ -246,6 +260,14 @@ export function BillSummaryModal({
   // bill yet, matching confirm-card-payment's own billed_to_participant_id-
   // only group fetch.
   const combinedGroupParticipantIds = [groupAnchorId, ...groupMembers.map((m) => m.participantId)];
+  // "Split this item with table-mates" Phase 2 (2026-12-08) — mirrors the
+  // same rule confirm-card-payment/confirm-cash-payment now enforce
+  // server-side (has_unresolved_item_share): a split can't lock in while
+  // it's still changeable, for ANY member of this combined group, not just
+  // the viewer's own item-shares. Reuses the already-built TS helper so
+  // client-disable and server-block can never drift.
+  const paymentBlockedByPendingItemShare = hasUnresolvedItemShare(combinedGroupParticipantIds.map((id) => id ?? ''), itemShareRequests);
+  const paymentBlocked = paymentBlockedByPendingRequest || paymentBlockedByPendingItemShare;
   // Real bug found live (2026-11-27, two rounds): ParticipantsRow's own
   // ordering convention ("oldest participant rightmost, '+' rendered last so
   // RTL's row-reverse puts it leftmost" — see that component's own comment)
@@ -272,6 +294,16 @@ export function BillSummaryModal({
         p.billedToParticipantId === participantId ||
         p.pendingBillingRequestFrom === participantId),
   );
+  // "Joining someone already linked to a personal account" (2026-12-08,
+  // explicit user request) — the picker used to hide these candidates
+  // entirely (eligibleFriends' own filter above excludes them on purpose,
+  // unchanged). Shown here instead, in their own section of the same
+  // picker, each with a note naming who they're already linked to and a
+  // dedicated tap target that proposes a merge request rather than a
+  // plain checkbox — see mergeTarget's own state below.
+  const alreadyLinkedElsewhereFriends = participants.filter(
+    (p) => p.participantId !== participantId && p.leftAt === null && p.billedToParticipantId !== null && p.billedToParticipantId !== participantId,
+  );
   const [friendPickerOpen, setFriendPickerOpen] = useState(false);
   const [selectedFriendIds, setSelectedFriendIds] = useState<Set<string>>(new Set());
   const [linkingFriends, setLinkingFriends] = useState(false);
@@ -279,6 +311,43 @@ export function BillSummaryModal({
   // "!" info button next to the heading above the carousel (2026-11-15,
   // explicit request) — same pattern as AccountScreen.tsx's own infoOpen.
   const [addFriendInfoOpen, setAddFriendInfoOpen] = useState(false);
+
+  // "Joining someone already linked to a personal account" (2026-12-08,
+  // explicit user request) — mergeTarget holds the candidate while the
+  // warning dialog ("X is already linked to Y, continue?") is up;
+  // confirming calls propose-personal-account-merge for just that one
+  // candidate (never a batch, unlike submitAccountMembership above — this
+  // is always exactly one target, see that Edge Function's own comment).
+  const [mergeTarget, setMergeTarget] = useState<SessionParticipant | null>(null);
+  const [mergeProposing, setMergeProposing] = useState(false);
+  // Narrow-topology rejection (ALREADY_LINKED_UNMERGEABLE — the owner has
+  // another dependent besides the target, or this diner already has a
+  // group of their own) gets its own explanatory blocking message with a
+  // "הבנתי" button, distinct from a plain failure.
+  const [mergeUnmergeableMessage, setMergeUnmergeableMessage] = useState<string | null>(null);
+  const [mergeErrorMessage, setMergeErrorMessage] = useState<string | null>(null);
+  const [mergeRequestSentFor, setMergeRequestSentFor] = useState<string | null>(null);
+
+  async function handleProposeMerge() {
+    if (!sessionId || !mergeTarget || mergeProposing) return;
+    const targetName = mergeTarget.displayName;
+    setMergeProposing(true);
+    const { error } = await supabase.functions.invoke('propose-personal-account-merge', {
+      body: { session_id: sessionId, target_participant_id: mergeTarget.participantId },
+    });
+    setMergeProposing(false);
+    setMergeTarget(null);
+    if (error) {
+      const code = await extractFunctionErrorCode(error);
+      if (code === 'ALREADY_LINKED_UNMERGEABLE') {
+        setMergeUnmergeableMessage(t('mergeUnmergeableMessage'));
+      } else {
+        setMergeErrorMessage(t('mergeProposeFailedMessage'));
+      }
+      return;
+    }
+    setMergeRequestSentFor(targetName);
+  }
 
   function openFriendPicker() {
     setSelectedFriendIds(new Set([...myAccountMembers, ...myPendingRequests].map((p) => p.participantId)));
@@ -397,14 +466,71 @@ export function BillSummaryModal({
   }, [pendingRequestCountdown, hasPendingRequest]);
 
   const myFirstName = me?.displayName.trim().split(/\s+/)[0] || null;
-  // Oldest-first (useSessionParticipants's own convention, see
-  // ParticipantsRow's comment) — this diner's own position in that order is
-  // the closest honest meaning of "סועד 1/2/3..." the real mockup shows,
-  // short of a real seat-numbering feature that doesn't exist.
-  const myIndex = participants.findIndex((p) => p.participantId === participantId);
-  const dinerNumber = myIndex >= 0 ? myIndex + 1 : 1;
 
-  const subtotal = items.filter((i) => i.participantId === participantId).reduce((sum, i) => sum + i.unitPrice * i.quantity, 0);
+  // "Split this item with table-mates" Phase 2 (2026-12-08) — subtotal/
+  // combinedSubtotal switch from a raw order_items reduce to the
+  // two-component canonical preview (itemShareMath.ts, mirroring
+  // calculate_participant_amount_components server-side). Only these two
+  // variables change — myShareOfCombined/amountIOwe/tipBaseAmount/
+  // myTipShare/total below are all already defined purely in terms of
+  // them, so fixing exactly these two is the whole fix for this screen.
+  const myAmountComponents = computeEffectiveAmountComponents(items, participantId ?? '', itemShareRequests);
+  const subtotal = myAmountComponents.poolable + myAmountComponents.itemShareLocked;
+  // Real report (2026-12-08, explicit user request, live test): the "ההזמנה
+  // האישית שלך" line showed the lumped total (e.g. 132) with no visible
+  // connection to the 120 (own items) + 12 (this diner's own locked slice
+  // of a shared dish) that actually make it up — on BOTH sides of a share
+  // (the orderer AND the invitee who accepted it). Rendered as its own
+  // "פריטים משותפים" section below, one row per dish — see its own JSX
+  // comment for why that reads better than cramming "120 + 12" into one
+  // line.
+  const myItemShareLines = computeItemShareLines(items, participantId ?? '', itemShareRequests);
+  // Real refinement (2026-12-08, explicit user request, right after the
+  // breakdown above was first tested live): once the SAME two people a
+  // share is between also decide to even-split their WHOLE combined bill
+  // together, the share is fully "contained" inside that split — showing
+  // it as a separate line would just explain something the lump sum
+  // already fully accounts for (proven mathematically identical earlier
+  // this session: layering an item-share inside a group that already
+  // contains every one of its participants changes nothing about the
+  // final number). Only a share with a party OUTSIDE the current group
+  // (the 5-diner case: P1 shares with P2/P3/P4, then groups with P5 alone)
+  // is still worth calling out separately — it reflects money this
+  // specific group's own split doesn't cover. "No group at all" (solo
+  // diner) means combinedGroupParticipantIds is just [self], so a share's
+  // other-party ids — never the diner's own — can never be a subset of
+  // it, and the line always shows: nothing to be "contained" by yet.
+  const containedItemShareLines = myItemShareLines.filter((line) => line.otherParticipantIds.every((id) => combinedGroupParticipantIds.includes(id)));
+  const shownItemShareLines = myItemShareLines.filter((line) => !line.otherParticipantIds.every((id) => combinedGroupParticipantIds.includes(id)));
+  const myOwnLineAmount = myAmountComponents.poolable + containedItemShareLines.reduce((sum, line) => sum + line.myShare, 0);
+  const participantNameById = new Map(participants.map((p) => [p.participantId, p.displayName]));
+  // Shared by the viewer's own "פריטים משותפים" section AND the 'full'-mode
+  // "כלול בתשלום" section on another member's row (2026-12-10, explicit user
+  // request — "תציג גם עם מי זה משותף... כמו שמוצג אצל אורי") — same
+  // parenthetical, same gendering, so the two can never drift apart.
+  function sharedWithParenthetical(line: ItemShareLine) {
+    return (
+      <Text style={{ color: colors.textMuted }}>
+        {' '}
+        (
+        {line.direction === 'shared_out'
+          ? t('billSummaryItemShareSharedWithLabel').replace(
+              '{name}',
+              line.otherParticipantIds.map((id) => participantNameById.get(id) ?? '').join(', '),
+            )
+          : t('sharedItemsFromLabel')
+              .replace(
+                '{sharedVerb}',
+                (() => {
+                  const gender = participants.find((p) => p.participantId === line.otherParticipantIds[0])?.gender;
+                  return gender === 'male' ? 'שותף' : gender === 'female' ? 'שותפה' : 'שותף/ה';
+                })(),
+              )
+              .replace('{name}', line.otherParticipantIds.map((id) => participantNameById.get(id) ?? '').join(', '))}
+        )
+      </Text>
+    );
+  }
   // Real split/full-payment choice (2026-11-15, explicit request) — once at
   // least one friend is on this diner's own personal account, the automatic
   // default is an even split of the COMBINED order across the whole group
@@ -446,23 +572,89 @@ export function BillSummaryModal({
     splitModeInitializedRef.current = true;
     setSplitMode(me.accountSplitMode === 'full' ? 'full' : 'even');
   }, [isDependent, me]);
-  const combinedSubtotal = hasGroup
-    ? items.filter((i) => combinedGroupParticipantIds.includes(i.participantId)).reduce((sum, i) => sum + i.unitPrice * i.quantity, 0)
-    : subtotal;
-  const myShareOfCombined = hasGroup ? combinedSubtotal / combinedGroupParticipantIds.length : subtotal;
+  // combinedPoolable is the ONLY thing an even/full split may pool across
+  // members — each member's own itemShareLocked amount (their 1/divisor
+  // slice of a resolved item-share, in either direction) is added back
+  // individually, never pooled, no matter who else is in this group. See
+  // itemShareMath.ts's own EffectiveAmountComponents comment for the full
+  // worked-example proof of why this split is necessary.
+  const combinedGroupComponents = hasGroup
+    ? combinedGroupParticipantIds.map((id) => computeEffectiveAmountComponents(items, id ?? '', itemShareRequests))
+    : [myAmountComponents];
+  const combinedPoolable = combinedGroupComponents.reduce((sum, c) => sum + c.poolable, 0);
+  const combinedLocked = combinedGroupComponents.reduce((sum, c) => sum + c.itemShareLocked, 0);
+  const combinedSubtotal = combinedPoolable + combinedLocked;
+  const myShareOfCombined = hasGroup ? combinedPoolable / combinedGroupParticipantIds.length + myAmountComponents.itemShareLocked : subtotal;
   // Real request (2026-11-26, explicit user request): the combined line used
   // to show just one lumped "הזמנה משותפת (X סועדים)" figure — itemized per
   // member instead (each one's own name + their own order's subtotal), so a
   // diner can see exactly who ordered what before the combined total below
   // it. Scoped to combinedGroupParticipantIds minus the viewer's own id —
   // their own order already has its own line above this, via `subtotal`.
+  // 2026-12-08: switched from a raw per-item reduce to this member's own
+  // real even-split figure (their poolable share + their own locked
+  // amount) — the same fix pattern already shipped on AccountScreen.tsx's
+  // main table, so this line shows what they actually owe, not just what
+  // they ordered.
+  // Real bug found live (2026-12-08, explicit user report): this used to
+  // show combinedPoolable / groupSize + their own locked amount — the
+  // EVEN-SPLIT SHARE formula (what they'd pay AFTER the group divides the
+  // bill), not their own real personal order. Uri's own row showed 185.50
+  // (his even share of the combined 371) instead of his own real 239
+  // (227 own items + 12 his locked slice of the shared bread) — this row's
+  // own label ("ה­הזמנה של {name}", not "החלק של {name}") always meant the
+  // latter; the even-split share itself only ever belongs further down,
+  // in the combined-group/"your share" lines. Fixed to each member's own
+  // raw total (poolable + ALL their locked amounts, contained or not —
+  // containment only affects how the VIEWER's OWN row above splits into
+  // visible sub-lines, never the total itself), same shape as `subtotal`
+  // above but for that member instead of the viewer. Same computation
+  // regardless of which side is looking (Dor's screen showing Uri's row,
+  // or Uri's own screen showing Dor's row) — fixing it here fixes both.
+  // Real correction (2026-12-09, explicit user request, live report, final
+  // pass): this used to add the member's FULL itemShareLocked on top of
+  // their poolable — correct for the VIEWER's own row (they already know
+  // every detail of their own shares), wrong for an OTHER member's row
+  // shown to someone who isn't a party to all of them. A locked item-share
+  // with someone OUTSIDE this combined group (Uri's bread with Dor, Shimon
+  // grouped with Uri only) isn't this viewer's business, isn't part of
+  // their own bill — under 'even' split, showing even a hint of it (an
+  // amount, a dish name, a "not included" note) only invited questions
+  // about money that was never this viewer's to begin with, and was
+  // explicitly dropped for that mode. Only a CONTAINED share (every other
+  // party already inside this same combined group) still adds to the
+  // shown subtotal — that one genuinely is relevant, since it's part of
+  // what this combined group is actually splitting together.
+  //
+  // Real re-addition (2026-12-10, explicit user request, live report): a
+  // 'full'-split owner's own combined total (displayedCombinedTotal, the
+  // TRUE sum, every member's own locked amount included — see that
+  // variable's own comment) genuinely DOES include an external lock like
+  // Uri's own 12₪ with Dor, since the owner really is paying it. Unlike
+  // 'even' mode, there the itemized rows above the total (230 + 227 = 457)
+  // no longer add up to it (469) without an explanation — so, 'full' mode
+  // only, externalItemShareLines is surfaced again right below the row it
+  // belongs to, same one-row-per-dish shape as the viewer's own "פריטים
+  // משותפים" section, amount only, never the other party's identity. See
+  // this screen's own JSX for the effectiveSplitMode gate.
   const otherGroupMembers = combinedGroupParticipantIds
     .filter((id) => id !== participantId)
-    .map((id) => ({
-      participantId: id,
-      displayName: participants.find((p) => p.participantId === id)?.displayName ?? '',
-      subtotal: items.filter((i) => i.participantId === id).reduce((sum, i) => sum + i.unitPrice * i.quantity, 0),
-    }));
+    .map((id) => {
+      const components = computeEffectiveAmountComponents(items, id ?? '', itemShareRequests);
+      const memberItemShareLines = computeItemShareLines(items, id ?? '', itemShareRequests);
+      const containedLocked = memberItemShareLines
+        .filter((line) => line.otherParticipantIds.every((pid) => combinedGroupParticipantIds.includes(pid)))
+        .reduce((sum, line) => sum + line.myShare, 0);
+      const externalItemShareLines = memberItemShareLines.filter(
+        (line) => !line.otherParticipantIds.every((pid) => combinedGroupParticipantIds.includes(pid)),
+      );
+      return {
+        participantId: id,
+        displayName: participants.find((p) => p.participantId === id)?.displayName ?? '',
+        subtotal: components.poolable + containedLocked,
+        externalItemShareLines,
+      };
+    });
   // Real bug found live (2026-11-25): a dependent's own rendering here never
   // actually read the owner's LIVE account_split_mode at all — it just
   // assumed 'even', since that's the only way AccountScreen.tsx lets a
@@ -481,6 +673,21 @@ export function BillSummaryModal({
   // (same leave-session call, same confirm→reason→done modals).
   const ownerCoversInFull = isDependent && effectiveSplitMode === 'full';
   const amountIOwe = !hasGroup ? subtotal : ownerCoversInFull ? 0 : isDependent ? myShareOfCombined : splitMode === 'even' ? myShareOfCombined : combinedSubtotal;
+
+  // Real correction (2026-12-09, explicit user request, live report): the
+  // "סך הכל מחיר (X סועדים)" row used to always render combinedSubtotal —
+  // correct in 'full' mode (the owner really is covering every member's
+  // locked amount too, combinedSubtotal's own true sum), but wrong in
+  // 'even' mode, where it silently folded in OTHER members' private locked
+  // amounts (Uri's own 12₪ with Dor) into a number Shimon has no reason to
+  // see, inflating a figure labeled as "the two of us" with money that was
+  // never part of what the two of them are actually splitting. In 'even'
+  // mode this is viewer-relative on purpose — the group's own pool plus
+  // ONLY the viewer's own locked amount (otherGroupMembers's own contained/
+  // external split above shows everyone else's privately, via its own
+  // note) — so Shimon sees 457 and Uri sees 469, each their own real
+  // relevant total, same two numbers the user's own worked example gave.
+  const displayedCombinedTotal = effectiveSplitMode === 'full' ? combinedSubtotal : combinedPoolable + myAmountComponents.itemShareLocked;
 
   // Real feature (2026-11-25, explicit user request): the owner's own split-
   // mode choice used to be purely local, invisible state — nothing told a
@@ -561,7 +768,18 @@ export function BillSummaryModal({
   // base is a combined-group concept again, now for 'even' too — myTipShare
   // below is what actually divides the resulting tip fairly, mirroring how
   // myShareOfCombined already divides the food itself.
-  const tipBaseAmount = hasGroup ? combinedSubtotal : subtotal;
+  // Real bug found live (2026-12-09, explicit user report): this read
+  // combinedSubtotal (the TRUE full total, including every member's own
+  // locked item-share amount, even one with a party OUTSIDE this billing
+  // group) instead of combinedPoolable (the actual shared pool —
+  // myShareOfCombined's own denominator just above). Shimon added a 10% tip
+  // on what should have been the group's real 457₪ pool (→₪46, his own
+  // share ₪23) and instead got a tip based on 469₪ (which silently folded
+  // in Uri's own private 12₪ share with Dor), landing on ₪23.5 — the same
+  // "a member's private locked amount leaked into a number it has no
+  // business being in" bug class as combinedSubtotal's own display-row fix
+  // earlier today, just reached through the tip instead of the total.
+  const tipBaseAmount = hasGroup ? combinedPoolable : subtotal;
   // Free-amount floor (2026-11-10, explicit request): a diner who wants to
   // name their own amount still has to mean it as a real tip, not a token
   // few agorot — 5% of the chosen tip base, the same floor the percent chips
@@ -576,7 +794,29 @@ export function BillSummaryModal({
   const customTipMeetsMinimum = customTipAmount >= tipBaseAmount * 0.05;
   const hasChosenTip =
     tipMode === 'percent' ? tipPercent !== null : tipMode === 'custom' ? tipCustomAmount.trim() !== '' && customTipMeetsMinimum : false;
-  const rawTipAmount = tipMode === 'percent' && tipPercent !== null ? tipBaseAmount * (tipPercent / 100) : tipMode === 'custom' && customTipMeetsMinimum ? customTipAmount : 0;
+  // Real correction (2026-12-09, explicit user request, live report, third
+  // pass): a PERCENT tip is now computed directly on THIS diner's own real
+  // final amount (amountIOwe) — not on the shared pool, then divided. The
+  // 2026-12-03 "round once on the combined total, divide evenly" design
+  // (see tipAmount/myTipShare's own comments just below) was built to
+  // guarantee two symmetric diners contribute an equal tip — but it
+  // achieves that by coincidence (same pool, same divisor), and silently
+  // breaks the moment one member's own real amount is bigger than the
+  // other's for a real reason (Uri's own 12₪ locked share with Dor,
+  // outside this group): Uri actually pays more (240.5 vs Shimon's 228.5),
+  // and a 10% tip should scale with that (24 vs 23), not flatten both to
+  // the exact same figure. Computing it per-diner on amountIOwe still gives
+  // two EQUAL diners the exact same tip (same input, same rounding) — the
+  // 2026-12-03 goal is preserved in the symmetric case, and now also
+  // correctly diverges in the asymmetric one. A CUSTOM (freely typed)
+  // amount isn't a percentage of anything — it stays a single group-level
+  // figure the group splits evenly, unchanged from before.
+  const rawTipAmount =
+    tipMode === 'percent' && tipPercent !== null
+      ? amountIOwe * (tipPercent / 100)
+      : tipMode === 'custom' && customTipMeetsMinimum
+        ? customTipAmount
+        : 0;
   // Real feature (2026-12-02, explicit user request): a percent-based tip
   // used to carry whatever decimal the raw math produced (e.g. 10% of ₪63 =
   // ₪6.30) — rounded to a whole number now (roundTipAmount, see its own
@@ -584,22 +824,30 @@ export function BillSummaryModal({
   // paths.
   const tipAmount = roundTipAmount(rawTipAmount);
   // Real feature (2026-12-03, explicit user request — "שניהם צריכים גם לתת
-  // טיפ שווה"): under even split, the chosen tipAmount is the WHOLE group's
-  // tip (now based on the combined total, see tipBaseAmount's own comment) —
-  // this diner's own real contribution toward it is their even slice, same
-  // divisor as myShareOfCombined already uses for the food itself. 'full'
-  // mode (or no group at all) is unchanged: the active payer covers the
-  // entire tip themselves, same as before. confirm-card-payment mirrors this
-  // same per-member division server-side when recording each member's own
-  // tip_amount — this is DISPLAY-ONLY here; the server never trusts a
-  // client-computed share for money.
+  // טיפ שווה") — still applies to CUSTOM mode only now (see rawTipAmount's
+  // own comment above): under even split, a typed-in tip is the WHOLE
+  // group's figure, split evenly, same divisor myShareOfCombined already
+  // uses for the food itself. A PERCENT tip needs no further division at
+  // all — tipAmount already IS this diner's own share, computed directly
+  // from their own amountIOwe above. 'full' mode (or no group at all) is
+  // unchanged either way: the active payer covers the entire tip
+  // themselves. confirm-card-payment mirrors this same per-member shape
+  // server-side when recording each member's own tip_amount — this is
+  // DISPLAY-ONLY here; the server never trusts a client-computed share for
+  // money.
   // Real bug found live (2026-12-04, user report): a dependent whose owner
   // switches to 'full' AFTER this diner already chose a tip percentage (back
   // when the account was still even-split) kept seeing that stale tip amount
   // in the breakdown/Total below, even though ownerCoversInFull already
   // zeroes amountIOwe and hides this diner's own tip-choice card entirely —
   // there was simply no payment action left for them to take, tip included.
-  const myTipShare = ownerCoversInFull ? 0 : hasGroup && effectiveSplitMode === 'even' ? tipAmount / combinedGroupParticipantIds.length : tipAmount;
+  const myTipShare = ownerCoversInFull
+    ? 0
+    : tipMode === 'percent'
+      ? tipAmount
+      : hasGroup && effectiveSplitMode === 'even'
+        ? tipAmount / combinedGroupParticipantIds.length
+        : tipAmount;
   const total = amountIOwe + myTipShare;
 
   // "X סועדים נתנו טיפ היום" (2026-11-10, explicit request) — real social-
@@ -711,8 +959,22 @@ export function BillSummaryModal({
     // setTableSession/clearTableSession, so it can never leak into a later
     // visit.
     setSuppressGlobalPaidNotice(true);
+    // Real correction (2026-12-09, explicit user request, live report): a
+    // PERCENT tip now sends the chosen percentage itself (tip_percent) —
+    // tipAmount, this screen's own local variable, already holds THIS
+    // diner's own per-member amount (see its own comment above), not a
+    // single group-wide figure, so sending it as the old flat tip_amount
+    // would make the server divide an already-personal number by the group
+    // size again. A CUSTOM typed amount has no percentage to send — it
+    // stays the flat ₪ figure it always was, split server-side exactly as
+    // before.
     const { error } = await supabase.functions.invoke('confirm-card-payment', {
-      body: { session_id: sessionId, tip_amount: tipAmount, split_mode: splitMode, tip_given_in_cash: tipGivenInCash },
+      body: {
+        session_id: sessionId,
+        ...(tipMode === 'percent' ? { tip_percent: tipPercent ?? 0 } : { tip_amount: customTipMeetsMinimum ? customTipAmount : 0 }),
+        split_mode: splitMode,
+        tip_given_in_cash: tipGivenInCash,
+      },
     });
     setClosing(false);
     if (error) {
@@ -760,8 +1022,21 @@ export function BillSummaryModal({
   // collected yet; the account only closes once staff confirms the cash
   // payment (confirm-cash-payment), which settles just this diner's own
   // share (see that function's own comment). With "כרטיס אשראי" selected,
-  // this stays the original instant "payment succeeded" stand-in.
-  function handlePayButtonPress() {
+  // this stays the original instant "payment succeeded" stand-in — now
+  // gated behind a biometric/device-PIN check first (2026-12-08, explicit
+  // user request, same established pattern as profile.tsx's own
+  // handleChangePasswordPress — see that function's own comment for the
+  // "no hardware/nothing enrolled skips the gate" reasoning, unchanged
+  // here). This is the real charge itself (even though it's a STAGE 6
+  // stand-in with no actual processor behind it yet, per confirm-card-
+  // payment's own disclaimer) — matching apps/mobile/CLAUDE.md's own
+  // standing rule ("Payment confirmation requires biometric auth... never
+  // skip this even in dev builds"), which this flow never actually
+  // implemented until now. The cash path above is deliberately NOT gated
+  // the same way — tapping "בצעו תשלום" there only files a request for a
+  // waiter to come collect cash in person; the real money-moving step is
+  // the WAITER's own confirm-cash-payment tap, not this one.
+  async function handlePayButtonPress() {
     if (paymentMethod === 'cash') {
       if (cashCalling) return;
       const reason = [
@@ -773,6 +1048,11 @@ export function BillSummaryModal({
       ].join(' · ');
       void triggerCashWaiterCall({ reason, callType: 'cash_payment' });
       return;
+    }
+    const [hasHardware, isEnrolled] = await Promise.all([LocalAuthentication.hasHardwareAsync(), LocalAuthentication.isEnrolledAsync()]);
+    if (hasHardware && isEnrolled) {
+      const result = await LocalAuthentication.authenticateAsync({ promptMessage: t('paymentAuthPrompt'), cancelLabel: t('cancel') });
+      if (!result.success) return;
     }
     void handleCloseAccount();
   }
@@ -847,20 +1127,22 @@ export function BillSummaryModal({
             now scroll away with the rest of the content instead of staying
             pinned). Same StripCell + card chrome as AccountScreen.tsx's own
             number strip (2026-11-08, explicit request to match its styling
-            exactly, not approximate it). */}
+            exactly, not approximate it) — widened 2026-12-06 (explicit
+            request) to match that strip's PERSONAL-tab content and order
+            exactly too, not just its chrome: name, table, personal
+            account, code — same accountStrip* keys/values AccountScreen.tsx
+            itself uses (myFirstName, not the full displayName this used to
+            show), replacing this screen's own now-removed, slightly
+            differently-worded label keys. */}
         <View className="overflow-hidden rounded-xl bg-white" style={{ borderColor: colors.border, borderWidth: 1 }}>
           <View className="items-stretch px-1 py-2" style={{ flexDirection: rowDirection }}>
-            {/* Real bug found live (2026-11-15): this label reads "חשבון
-                האישי שלכם" (your PERSONAL account) but was bound to
-                sessionAccountNumber — the GENERAL account shared by the
-                whole table — instead of personalAccountDisplay, so it
-                showed the wrong number (e.g. 635287 instead of this
-                diner's own 714295, matching AccountScreen.tsx's own strip). */}
-            <StripCell label={t('billSummaryAccountLabel')} value={personalAccountDisplay} />
+            <StripCell label={t('accountStripNameLabel')} value={myFirstName ?? '—'} />
             <View className="w-px" style={{ backgroundColor: colors.border }} />
-            <StripCell label={t('billSummaryTableNumberLabel')} value={tableNumber ?? '—'} />
+            <StripCell label={t('accountStripTableLabel')} value={tableNumber ?? '—'} />
             <View className="w-px" style={{ backgroundColor: colors.border }} />
-            <StripCell label={t('billSummaryGuestNameLabel')} value={me?.displayName ?? '—'} />
+            <StripCell label={t('accountStripPersonalLabel')} value={personalAccountDisplay} />
+            <View className="w-px" style={{ backgroundColor: colors.border }} />
+            <StripCell label={t('accountStripCodeLabel')} value={reviewVerificationCode ?? '—'} icon="lock-closed" />
           </View>
         </View>
 
@@ -935,19 +1217,69 @@ export function BillSummaryModal({
         {/* Price breakdown — no row dividers, bigger text (2026-11-08,
             explicit request). */}
         <View className="mt-4 overflow-hidden rounded-xl bg-white px-4" style={{ borderColor: colors.border, borderWidth: 1 }}>
-          <View className="items-center justify-between py-3.5" style={{ flexDirection: rowDirection }}>
-            <Text className="text-base" style={{ color: colors.ink }}>
-              {/* "סועד {n}" only while solo — once a combined group exists,
-                  that reads ambiguously next to "ההזמנה המשותפת (X סועדים)"
-                  below it (2026-11-15, explicit request: is "1" also a
-                  diner count?). "ההזמנה האישית שלך" says plainly that this
-                  one line is just the viewer's own order. */}
-              {hasGroup ? t('billSummaryMyOwnOrderLabel') : t('billSummaryDinerLineLabel').replace('{n}', String(dinerNumber))}
-            </Text>
-            <Text className="text-base font-semibold" style={{ color: colors.ink }}>
-              ₪{formatPrice(subtotal)}
+          {/* Real fix (2026-12-08, explicit user request, second pass) —
+              the card's own title, same text TYPE and SIZE as
+              billSummaryTipTitle's own real CARD-title usage below
+              (text-lg font-bold — not its plain-row usage inside this
+              same card, which stays unbolded on purpose). No border under
+              it (third pass, explicit user request) — plain spacing only,
+              no divider line directly below the title itself. */}
+          <View className="items-center justify-between py-3" style={{ flexDirection: rowDirection }}>
+            <Text className="text-lg font-bold" style={{ color: colors.ink, textAlign: physicalReadingStart(isRTL) }}>
+              {t('billSummaryBreakdownTitle')}
             </Text>
           </View>
+          <View className="items-center justify-between py-3.5" style={{ flexDirection: rowDirection }}>
+            <Text className="text-base" style={{ color: colors.ink }}>
+              {t('billSummaryMyOwnOrderLabel')}
+            </Text>
+            <Text className="text-base font-semibold" style={{ color: colors.ink }}>
+              {/* 2026-12-08: shows the poolable portion PLUS any item-share
+                  line fully contained within this combined group (see
+                  myOwnLineAmount's own comment) — only a share with an
+                  outside party gets its own "פריטים משותפים" line below
+                  instead. Still always sums to exactly `subtotal` either
+                  way. */}
+              ₪{formatPrice(myOwnLineAmount)}
+            </Text>
+          </View>
+          {/* "Split this item with table-mates" Phase 2 continued
+              (2026-12-08, explicit user request, live report: "132 should
+              visibly show as 120 + 12") — one row per dish behind this
+              diner's own itemShareLocked amount, in EITHER direction: a
+              dish they ordered and shared out, or one someone else ordered
+              that they accepted into. Same section title/shape works for
+              both sides of a share, since it's always framed from THIS
+              diner's own point of view ("your own share of this dish"),
+              never the other party's. Sits directly under the viewer's own
+              line above — together the two always sum to exactly
+              `subtotal`, never double-counted. */}
+          {shownItemShareLines.length > 0 && (
+            // Top border dropped (2026-12-10, explicit user request) — this
+            // section is a breakdown OF the "ההזמנה שלך" row right above it,
+            // not a new, separate one; a divider line there read as
+            // introducing something new instead of explaining what's
+            // already there.
+            <View className="py-2">
+              <Text className="text-xs font-semibold" style={{ color: colors.textMuted, textAlign: physicalReadingStart(isRTL) }}>
+                {/* Reuses AccountScreen.tsx's own exact title (same key,
+                    not a new one) — same concept, same established term,
+                    not worth inventing alternate phrasing for. */}
+                {t('sharedItemsSectionTitle')}
+              </Text>
+              {shownItemShareLines.map((line, i) => (
+                <View key={`${line.dishName}-${i}`} className="items-center justify-between py-1.5" style={{ flexDirection: rowDirection }}>
+                  <Text className="flex-1 text-sm" style={{ color: colors.ink, textAlign: physicalReadingStart(isRTL) }}>
+                    {line.dishName}
+                    {sharedWithParenthetical(line)}
+                  </Text>
+                  <Text className="text-sm font-semibold" style={{ color: colors.ink }}>
+                    ₪{formatPrice(line.myShare)}
+                  </Text>
+                </View>
+              ))}
+            </View>
+          )}
           {/* Per-member breakdown (2026-11-26, explicit user request) — one
               line per OTHER group member (name + their own order's
               subtotal), directly under the viewer's own line above, so it
@@ -955,20 +1287,66 @@ export function BillSummaryModal({
               single lumped "X סועדים" figure with no way to see who ordered
               what. */}
           {otherGroupMembers.map((member) => (
-            <View key={member.participantId} className="items-center justify-between py-3.5" style={{ flexDirection: rowDirection }}>
-              <Text className="text-base" style={{ color: colors.ink, textAlign: physicalReadingStart(isRTL) }}>
-                {t('billSummaryMemberOrderLabel').replace('{name}', member.displayName)}
-              </Text>
-              <Text className="text-base font-semibold" style={{ color: colors.ink }}>
-                ₪{formatPrice(member.subtotal)}
-              </Text>
+            <View key={member.participantId} className="py-3.5">
+              <View className="items-center justify-between" style={{ flexDirection: rowDirection }}>
+                <Text className="text-base" style={{ color: colors.ink, textAlign: physicalReadingStart(isRTL) }}>
+                  {t('billSummaryMemberOrderLabel').replace('{name}', member.displayName)}
+                </Text>
+                <Text className="text-base font-semibold" style={{ color: colors.ink }}>
+                  ₪{formatPrice(member.subtotal)}
+                </Text>
+              </View>
+              {/* 'full' mode only (2026-12-10, explicit user request, live
+                  report) — the owner's own combined total genuinely
+                  includes this external lock (they're paying it), so the
+                  itemized rows above it need this to add up transparently.
+                  'even' mode deliberately stays silent about it (see
+                  otherGroupMembers's own comment above) — there the final
+                  total was fixed to never include it in the first place.
+                  One row per dish, same shape as the viewer's own "פריטים
+                  משותפים" section. Title corrected + rows enlarged
+                  (2026-12-10, explicit user request, second pass): unlike
+                  the removed 'even'-mode version, this amount really IS
+                  part of what's being charged here (the owner is paying
+                  it) — "not included" was the wrong claim; renamed to say
+                  so, and given more visual weight since it's real, owed
+                  money, not a footnote. Now also names the other party
+                  (third pass, explicit user request — "כמו שמוצג אצל
+                  אורי") — unlike 'even' mode, where that identity was
+                  deliberately withheld (irrelevant money that was never
+                  this viewer's business), 'full' mode means the OWNER is
+                  the one actually paying it, same legitimate "what exactly
+                  am I paying for" reason the viewer's own section already
+                  names it for. sharedWithParenthetical is the exact same
+                  helper that section uses, so the two can never phrase
+                  this differently. */}
+              {effectiveSplitMode === 'full' && member.externalItemShareLines.length > 0 && (
+                <View className="mt-1.5">
+                  <Text className="text-sm font-semibold" style={{ color: colors.textMuted, textAlign: physicalReadingStart(isRTL) }}>
+                    {t('includedItemShareSectionTitle')}
+                  </Text>
+                  {member.externalItemShareLines.map((line, i) => (
+                    <View key={`${member.participantId}-${line.dishName}-${i}`} className="items-center justify-between py-1" style={{ flexDirection: rowDirection }}>
+                      <Text className="flex-1 text-sm" style={{ color: colors.textMuted, textAlign: physicalReadingStart(isRTL) }}>
+                        {line.dishName}
+                        {sharedWithParenthetical(line)}
+                      </Text>
+                      <Text className="text-sm font-semibold" style={{ color: colors.textMuted }}>₪{formatPrice(line.myShare)}</Text>
+                    </View>
+                  ))}
+                </View>
+              )}
             </View>
           ))}
           {/* Separator before the combined total (2026-11-26, explicit user
               request) — marks where the itemized per-diner list ends and the
               combined figure begins, same hairline convention as every other
-              divider in this app (colors.border). */}
-          {hasGroup && <View className="h-px" style={{ backgroundColor: colors.border }} />}
+              divider in this app (colors.border). Unconditional as of
+              2026-12-08 (explicit user request) — hasGroup's own combined-
+              order row and the solo-only "הסכום הכללי" row below are
+              mutually exclusive, so this now sits right before whichever
+              of the two actually renders, instead of only the group one. */}
+          <View className="h-px" style={{ backgroundColor: colors.border }} />
           {/* Combined-group lines (2026-11-15, real feature) — only once a
               friend has actually been added. "Your share" only applies in
               even-split mode; in full-payment mode amountIOwe already equals
@@ -982,7 +1360,7 @@ export function BillSummaryModal({
                 {t('billSummaryGroupOrderLabel').replace('{n}', String(combinedGroupParticipantIds.length))}
               </Text>
               <Text className="text-lg font-bold" style={{ color: colors.ink }}>
-                ₪{formatPrice(combinedSubtotal)}
+                ₪{formatPrice(displayedCombinedTotal)}
               </Text>
             </View>
           )}
@@ -1001,6 +1379,24 @@ export function BillSummaryModal({
                 {t('billSummaryYourShareLabel')}
               </Text>
               <Text className="text-base font-semibold" style={{ color: colors.ink }}>
+                ₪{formatPrice(amountIOwe)}
+              </Text>
+            </View>
+          )}
+          {/* Real fix (2026-12-08, explicit user request): the solo (no
+              personal-account-group) case had no explicit "amount before
+              tip" row at all — it jumped straight from the itemized own-
+              order/shared-items lines above to the tip row below. Mirrors
+              the group case's own "ההזמנה המשותפת"/"החלק שלך" pair just
+              above — amountIOwe already equals subtotal for a solo diner,
+              so this is the same real figure, just finally given its own
+              visible line. */}
+          {!hasGroup && (
+            <View className="items-center justify-between py-3.5" style={{ flexDirection: rowDirection }}>
+              <Text className="text-base font-bold" style={{ color: colors.ink }}>
+                {t('billSummaryOverallTotalLabel')}
+              </Text>
+              <Text className="text-lg font-bold" style={{ color: colors.ink }}>
                 ₪{formatPrice(amountIOwe)}
               </Text>
             </View>
@@ -1473,7 +1869,25 @@ export function BillSummaryModal({
               pick. Tailored message instead, stating the real minimum in
               both forms (percentage and the actual rounded ₪ amount), same
               figures as the tip card's own too-low note above. */}
-          {!paymentBlockedByPendingRequest && !hasChosenTip && (
+          {/* "Split this item with table-mates" Phase 2 (2026-12-08) — same
+              alert-circle/#38BDF8/#EAF6FD/#BAE6FD "!" notice recipe as the
+              pending-add-member boxes above, but a single read-only box
+              regardless of owner/dependent role: whoever in this combined
+              group has the unresolved share, it's not an action this
+              screen can offer to cancel (that lives on AccountScreen.tsx's
+              own per-dish icon) — just an explanation for why paying is
+              blocked right now. */}
+          {paymentBlockedByPendingItemShare && (
+            <View className="mb-3 items-center rounded-xl border px-3 py-2.5" style={{ backgroundColor: '#EAF6FD', borderColor: '#BAE6FD' }}>
+              <View className="w-full items-start" style={{ flexDirection: rowDirection, gap: 6 }}>
+                <Ionicons name="alert-circle" size={18} color="#38BDF8" style={{ marginTop: 1 }} />
+                <Text className="flex-1 text-xs leading-4" style={{ color: '#1B2430', textAlign: physicalReadingStart(isRTL) }}>
+                  {t('billSummaryItemSharePendingBlocksPaymentMessage')}
+                </Text>
+              </View>
+            </View>
+          )}
+          {!paymentBlocked && !hasChosenTip && (
             <Text className="mb-2 text-center text-xs" style={{ color: colors.textMuted }}>
               {tipMode === 'custom'
                 ? t('billSummaryCustomTipMinimumRequiredHint').replace('{amount}', formatPrice(minimumTipAmount))
@@ -1481,10 +1895,10 @@ export function BillSummaryModal({
             </Text>
           )}
           <Pressable
-            onPress={handlePayButtonPress}
-            disabled={!hasChosenTip || closing || cashCalling || paymentBlockedByPendingRequest}
+            onPress={() => void handlePayButtonPress()}
+            disabled={!hasChosenTip || closing || cashCalling || paymentBlocked}
             className="items-center justify-center rounded-xl"
-            style={{ backgroundColor: colors.royalBlue, minHeight: 48, opacity: !hasChosenTip || closing || cashCalling || paymentBlockedByPendingRequest ? 0.7 : 1 }}
+            style={{ backgroundColor: colors.royalBlue, minHeight: 48, opacity: !hasChosenTip || closing || cashCalling || paymentBlocked ? 0.7 : 1 }}
           >
             <Text className="text-lg font-semibold text-white">{t('billSummaryPayButton')}</Text>
             {/* Real feature (2026-12-02, explicit user request) — same badge/
@@ -1668,6 +2082,43 @@ export function BillSummaryModal({
                 </ScrollView>
               </>
             )}
+            {/* "Joining someone already linked to a personal account"
+                (2026-12-08, explicit user request) — a dedicated section,
+                not checkboxes: tapping one of these opens the warning
+                dialog below (mergeTarget) instead of joining a batch
+                selection, since this is always a single-target action
+                with its own approval flow, never a plain add. */}
+            {alreadyLinkedElsewhereFriends.length > 0 && (
+              <View className="mt-3 border-t pt-3" style={{ borderColor: colors.border }}>
+                {alreadyLinkedElsewhereFriends.map((friend) => (
+                  <Pressable
+                    key={friend.participantId}
+                    onPress={() => setMergeTarget(friend)}
+                    className="items-center gap-3 py-2.5"
+                    style={{ flexDirection: rowDirection }}
+                  >
+                    {friend.photoUrl ? (
+                      <Image source={{ uri: friend.photoUrl }} style={{ height: 32, width: 32, borderRadius: 16 }} />
+                    ) : (
+                      <View className="items-center justify-center rounded-full" style={{ height: 32, width: 32, backgroundColor: colors.textMuted }}>
+                        <Text className="text-xs font-bold text-white">{(friend.displayName ?? '?').charAt(0)}</Text>
+                      </View>
+                    )}
+                    <View className="flex-1">
+                      <Text className="text-sm" style={{ color: colors.ink, textAlign: physicalReadingStart(isRTL) }}>
+                        {friend.displayName}
+                      </Text>
+                      <Text className="text-xs" style={{ color: colors.textMuted, textAlign: physicalReadingStart(isRTL) }}>
+                        {t('addAccountMembersAlreadyLinkedLabel').replace(
+                          '{name}',
+                          participants.find((p) => p.participantId === friend.billedToParticipantId)?.displayName ?? '',
+                        )}
+                      </Text>
+                    </View>
+                  </Pressable>
+                ))}
+              </View>
+            )}
             <View className="mt-4" style={{ flexDirection: rowDirection, gap: 10 }}>
               <Pressable
                 onPress={() => setFriendPickerOpen(false)}
@@ -1698,6 +2149,48 @@ export function BillSummaryModal({
         message={linkFriendsErrorMessage ?? ''}
         dismissLabel={t('gotIt')}
         onDismiss={() => setLinkFriendsErrorMessage(null)}
+      />
+
+      {/* "Joining someone already linked to a personal account"
+          (2026-12-08, explicit user request) — the warning dialog itself:
+          "X is already linked to Y, continue?". Reuses ConfirmModal, same
+          component every other confirm/cancel choice in this app already
+          goes through. */}
+      <ConfirmModal
+        visible={mergeTarget !== null}
+        title={t('mergeWarningTitle')}
+        message={
+          mergeTarget
+            ? t('mergeWarningMessage')
+                .replace('{name}', mergeTarget.displayName)
+                .replace('{ownerName}', participants.find((p) => p.participantId === mergeTarget.billedToParticipantId)?.displayName ?? '')
+            : ''
+        }
+        cancelLabel={t('back')}
+        confirmLabel={t('continueLabel')}
+        onCancel={() => setMergeTarget(null)}
+        onConfirm={() => void handleProposeMerge()}
+      />
+      <ErrorModal
+        visible={mergeUnmergeableMessage !== null}
+        title={t('mergeUnmergeableTitle')}
+        message={mergeUnmergeableMessage ?? ''}
+        dismissLabel={t('gotIt')}
+        onDismiss={() => setMergeUnmergeableMessage(null)}
+      />
+      <ErrorModal
+        visible={mergeErrorMessage !== null}
+        title={t('mergeProposeFailedTitle')}
+        message={mergeErrorMessage ?? ''}
+        dismissLabel={t('gotIt')}
+        onDismiss={() => setMergeErrorMessage(null)}
+      />
+      <ErrorModal
+        visible={mergeRequestSentFor !== null}
+        title={t('mergeRequestSentTitle')}
+        message={mergeRequestSentFor ? t('mergeRequestSentMessage').replace('{name}', mergeRequestSentFor) : ''}
+        dismissLabel={t('gotIt')}
+        onDismiss={() => setMergeRequestSentFor(null)}
       />
 
       {/* "!" explanation for the add-members feature (2026-11-15, explicit

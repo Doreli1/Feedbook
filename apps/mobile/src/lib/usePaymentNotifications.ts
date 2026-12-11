@@ -39,6 +39,18 @@ interface RawRow {
 // this hook is also used from profile.tsx's own header, where there's no
 // active session at all; billing_link_cancelled rows simply don't show
 // there, same as the bell showing nothing with no sessionId).
+//
+// Widened again 2026-12-06 (explicit user request) to also carry
+// 'item_share_resolved' — the ORDERER's own "an invitee accepted/declined/
+// cancelled your shared item" notice (respond-to-item-share), same
+// current-visit-only scoping as billing_link_cancelled and the same reason:
+// this is a receipt about something that happened mid-visit, not a general
+// standing record worth keeping past it. The REQUEST side of this feature
+// (item_share_requested, the invitee's own "someone wants to share an item
+// with you") deliberately goes nowhere here or on the bell — the live
+// approve/decline modal (GlobalItemShareListener) is already the real UI
+// for it, and showing it a second time as a notification was a real
+// duplicate-notice bug reported live.
 export function usePaymentNotifications(userId: string | undefined, sessionId?: string | null) {
   const [notifications, setNotifications] = useState<PaymentNotification[]>([]);
   const [loading, setLoading] = useState(true);
@@ -51,7 +63,9 @@ export function usePaymentNotifications(userId: string | undefined, sessionId?: 
     }
     let query = supabase.from('notifications').select('id, title, body, sent_at, read_at').eq('user_id', userId);
     query = sessionId
-      ? query.or(`type.eq.payment_completed,and(type.eq.billing_link_cancelled,session_id.eq.${sessionId})`)
+      ? query.or(
+          `type.eq.payment_completed,and(type.eq.billing_link_cancelled,session_id.eq.${sessionId}),and(type.eq.item_share_resolved,session_id.eq.${sessionId})`,
+        )
       : query.eq('type', 'payment_completed');
     const { data } = await query.order('sent_at', { ascending: false }).limit(20).returns<RawRow[]>();
 

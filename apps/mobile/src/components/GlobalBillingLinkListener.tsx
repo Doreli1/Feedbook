@@ -4,6 +4,7 @@ import { useRouter } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
 import { ErrorModal } from './ErrorModal';
 import { useSessionParticipants } from './account/useSessionParticipants';
+import { usePersonalAccountMergeRequests } from './account/usePersonalAccountMergeRequests';
 import { useI18n } from '../lib/i18n';
 import { supabase } from '../lib/supabase';
 import { useTableSessionStore } from '../lib/tableSessionStore';
@@ -33,6 +34,25 @@ function buildPersonalAccountLinkRequestMessageHe(name: string, requesterGender:
   return `${name} ${askVerb} להוסיף אותך לחשבון האישי ${hisHer}, כך ש${heShe} ${payVerb} עבורך (או ש${splitVerb} ${withHimHer} שווה בשווה). לאשר?`;
 }
 
+// "Joining someone already linked to a personal account" (2026-12-08,
+// explicit user request) — same hand-written gendering convention as
+// buildPersonalAccountLinkRequestMessageHe above, for the NEW two-approval
+// merge flow. asOwner distinguishes the two roles a reader can be asked to
+// approve as — the OTHER already-linked party's name is always the one
+// filled in (never the reader's own), and the owner-specific phrasing
+// explicitly reassures them they stay the owner either way.
+function buildPersonalAccountMergeRequestMessageHe(initiatorName: string, otherPartyName: string, initiatorGender: Gender, asOwner: boolean): string {
+  const askVerb = pickGenderedHe(initiatorGender, 'מבקש', 'מבקשת', 'מבקש/ת');
+  if (asOwner) {
+    return `${initiatorName} ${askVerb} להצטרף לחשבון המשותף שלך עם ${otherPartyName}. אם תאשר/י (וגם ${otherPartyName} יאשר/תאשר), החלוקה תהפוך לשווה בין שלושתכם — אתה/את נשאר/ת בעל/ת החשבון. לאשר?`;
+  }
+  return `${initiatorName} ${askVerb} להצטרף לחשבון המשותף שלך עם ${otherPartyName}. אם תאשר/י (וגם ${otherPartyName} יאשר/תאשר), תצטרפו שלושתכם לחשבון אחד בחלוקה שווה. לאשר?`;
+}
+
+function pickGenderedHe(gender: Gender, male: string, female: string, neutral: string): string {
+  return gender === 'male' ? male : gender === 'female' ? female : neutral;
+}
+
 // Real consent-flow feature (2026-11-17, explicit request) — mounted once at
 // the root (app/_layout.tsx), not on any one screen: a personal-account link
 // request, or a friend's payment closing this diner's own account for them,
@@ -50,9 +70,12 @@ export function GlobalBillingLinkListener() {
   const suppressGlobalPaidNotice = useTableSessionStore((s) => s.suppressGlobalPaidNotice);
   const clearTableSession = useTableSessionStore((s) => s.clearTableSession);
   const { participants } = useSessionParticipants(sessionId);
+  const { myPendingAsTarget, myPendingAsOwner } = usePersonalAccountMergeRequests(sessionId, participantId);
 
   const [responding, setResponding] = useState(false);
   const [requestErrorMessage, setRequestErrorMessage] = useState<string | null>(null);
+  const [mergeResponding, setMergeResponding] = useState(false);
+  const [mergeRequestErrorMessage, setMergeRequestErrorMessage] = useState<string | null>(null);
 
   // Real feature (2026-11-25, explicit user request): a sent "add friend"
   // request is only valid for about a minute — there's no cron in this
@@ -74,6 +97,11 @@ export function GlobalBillingLinkListener() {
     if (!sessionId) return;
     const interval = setInterval(() => {
       void supabase.rpc('expire_stale_billing_requests');
+      // Same opportunistic 1-minute sweep, same reasoning, for the new
+      // "joining someone already linked" merge-request flow (2026-12-08) —
+      // see expire_stale_personal_account_merge_requests' own migration
+      // comment.
+      void supabase.rpc('expire_stale_personal_account_merge_requests');
     }, 5000);
     return () => clearInterval(interval);
   }, [sessionId]);
@@ -102,6 +130,37 @@ export function GlobalBillingLinkListener() {
     // On success the realtime row update clears pendingBillingRequestFrom
     // (approve) or leaves it cleared (decline) — no local state to flip
     // here, the modal closes itself once `requester` goes back to null.
+  }
+
+  // "Joining someone already linked to a personal account" (2026-12-08) —
+  // the SAME diner could in principle be asked as a target on one request
+  // and an owner on a completely different one at once (propose-personal-
+  // account-merge's own dedup check only guards one trio at a time) — an
+  // unlikely edge case, so showing at most one of the two modals (target
+  // takes priority, arbitrarily) rather than stacking them is an
+  // acceptable simplification.
+  const myMergeRequest = myPendingAsTarget ?? myPendingAsOwner;
+  const myMergeRole: 'target' | 'owner' | null = myPendingAsTarget ? 'target' : myPendingAsOwner ? 'owner' : null;
+  const mergeInitiator = myMergeRequest ? (participants.find((p) => p.participantId === myMergeRequest.initiatorParticipantId) ?? null) : null;
+  const mergeOtherParty = myMergeRequest
+    ? (participants.find((p) => p.participantId === (myMergeRole === 'target' ? myMergeRequest.ownerParticipantId : myMergeRequest.targetParticipantId)) ?? null)
+    : null;
+  const mergeInitiatorInitial = (mergeInitiator?.displayName ?? '?').trim().charAt(0).toUpperCase() || '?';
+  const mergeCountdown = useCountdownSeconds(myMergeRequest?.createdAt ?? null, 60);
+
+  async function handleRespondToMerge(action: 'approve' | 'decline') {
+    if (!sessionId || !myMergeRequest || mergeResponding) return;
+    setMergeResponding(true);
+    const { error } = await supabase.functions.invoke('respond-to-personal-account-merge', {
+      body: { session_id: sessionId, merge_request_id: myMergeRequest.id, action },
+    });
+    setMergeResponding(false);
+    if (error) {
+      setMergeRequestErrorMessage(t('personalAccountLinkRequestFailedMessage'));
+    }
+    // On success the realtime row update (status/target_status/owner_status)
+    // closes this modal itself once myMergeRequest goes back to null — no
+    // local state to flip here, same as handleRespond's own comment above.
   }
 
   // "3. ... הסשן שלו יסגר סיום התשלום, ויחזור למסך הפרופיל האישי עם הודעת
@@ -189,6 +248,76 @@ export function GlobalBillingLinkListener() {
         message={requestErrorMessage ?? ''}
         dismissLabel={t('gotIt')}
         onDismiss={() => setRequestErrorMessage(null)}
+      />
+
+      {/* "Joining someone already linked to a personal account"
+          (2026-12-08, explicit user request) — same structural pattern as
+          the pendingBillingRequestFrom modal above (dark backdrop, no
+          neutral dismiss, explicit approve/decline only), for the NEW
+          two-approval merge flow. Shown to whichever role (target or
+          owner) this diner currently has a live pending response on. */}
+      <Modal visible={myMergeRequest !== null} transparent statusBarTranslucent navigationBarTranslucent animationType="fade" onRequestClose={() => {}}>
+        <View className="flex-1 items-center justify-center bg-black/60 px-6">
+          <View className="w-full max-w-sm items-center rounded-2xl bg-white p-5" style={{ position: 'relative' }}>
+            {mergeCountdown !== null && (
+              <View
+                className="items-center rounded-full"
+                style={{ position: 'absolute', top: 10, left: 10, flexDirection: 'row', gap: 4, backgroundColor: colors.royalBlue, paddingHorizontal: 10, paddingVertical: 4 }}
+              >
+                <Ionicons name="timer-outline" size={13} color="#FFFFFF" />
+                <Text className="text-xs font-bold text-white">{formatCountdown(mergeCountdown)}</Text>
+              </View>
+            )}
+            {mergeInitiator?.photoUrl ? (
+              <Image source={{ uri: mergeInitiator.photoUrl }} style={{ height: 56, width: 56, borderRadius: 28, marginBottom: 12 }} />
+            ) : (
+              <View className="mb-3 items-center justify-center rounded-full" style={{ height: 56, width: 56, backgroundColor: colors.royalBlue }}>
+                <Text className="text-lg font-bold text-white">{mergeInitiatorInitial}</Text>
+              </View>
+            )}
+            <Text className="mb-2 text-center text-lg font-bold text-[#1B2430]">{t('personalAccountLinkRequestTitle')}</Text>
+            <Text className="mb-5 text-center text-sm leading-5 text-[#6E6A61]">
+              {lang === 'he'
+                ? buildPersonalAccountMergeRequestMessageHe(
+                    mergeInitiator?.displayName ?? '',
+                    mergeOtherParty?.displayName ?? '',
+                    mergeInitiator?.gender ?? null,
+                    myMergeRole === 'owner',
+                  )
+                : t(myMergeRole === 'owner' ? 'personalAccountMergeRequestMessageAsOwner' : 'personalAccountMergeRequestMessageAsTarget')
+                    .replace('{name}', mergeInitiator?.displayName ?? '')
+                    .replace('{otherName}', mergeOtherParty?.displayName ?? '')}
+            </Text>
+            <View className="w-full flex-row" style={{ gap: 10 }}>
+              <Pressable
+                onPress={() => void handleRespondToMerge('approve')}
+                disabled={mergeResponding}
+                className="flex-1 items-center rounded-lg py-3"
+                style={{ backgroundColor: colors.royalBlue, opacity: mergeResponding ? 0.6 : 1 }}
+              >
+                <Text className="font-semibold text-white">{t('personalAccountLinkApproveButton')}</Text>
+              </Pressable>
+              <Pressable
+                onPress={() => void handleRespondToMerge('decline')}
+                disabled={mergeResponding}
+                className="flex-1 items-center rounded-lg border py-3"
+                style={{ borderColor: colors.danger, opacity: mergeResponding ? 0.6 : 1 }}
+              >
+                <Text className="font-semibold" style={{ color: colors.danger }}>
+                  {t('personalAccountLinkDeclineButton')}
+                </Text>
+              </Pressable>
+            </View>
+          </View>
+        </View>
+      </Modal>
+
+      <ErrorModal
+        visible={mergeRequestErrorMessage !== null}
+        title={t('personalAccountLinkRequestFailedTitle')}
+        message={mergeRequestErrorMessage ?? ''}
+        dismissLabel={t('gotIt')}
+        onDismiss={() => setMergeRequestErrorMessage(null)}
       />
 
       <Modal visible={showPaidByFriend} transparent statusBarTranslucent navigationBarTranslucent animationType="fade" onRequestClose={handlePaidByFriendDone}>

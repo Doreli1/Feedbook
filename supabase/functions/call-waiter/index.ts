@@ -79,23 +79,34 @@ Deno.serve(async (req) => {
   // call_type (2026-11-08, real feature, not a cosmetic tag): any value
   // other than the literal 'cash_payment' is treated as 'general' — never
   // trusted blindly from the client either way. cash_payment_participant_id
-  // is never taken from the request body: it's always the CALLER's own
-  // participant row, resolved below the same way it already is for the
-  // RLS-equivalent check, so there is no way for one diner to file a cash-
-  // payment request that names someone else at the table.
+  // is never taken from the request body: it's resolved below the same way
+  // it already is for the RLS-equivalent check, so there is no way for one
+  // diner to file a cash-payment request that names someone else at the
+  // table.
   const callType = body?.call_type === "cash_payment" ? "cash_payment" : "general";
 
   // Caller must actually be a participant of this session — same pattern as
   // place-order's participant check.
   const { data: participant, error: participantError } = await admin
     .from("session_participants")
-    .select("id")
+    .select("id, billed_to_participant_id")
     .eq("session_id", sessionId)
     .eq("user_id", callerId)
     .maybeSingle();
   if (participantError || !participant) {
     return errorResponse("FORBIDDEN", "Caller is not a participant of this session", 403);
   }
+  // "Split this item with table-mates" Phase 2 (2026-12-08, real bug found
+  // while building confirm-cash-payment's own group-settlement fix): a
+  // dependent (billed_to_participant_id set) requesting cash payment used
+  // to file the call against their own literal row — but confirm-cash-
+  // payment settles the GROUP ANCHOR (the owner), same as confirm-card-
+  // payment already does, so a dependent's own cash request never reached
+  // their real combined account at all. Resolved the exact same way
+  // confirm-card-payment's own groupAnchorId already is: the caller's own
+  // billed_to_participant_id when they're a dependent, or just themselves
+  // otherwise.
+  const cashPaymentAnchorId = participant.billed_to_participant_id ?? participant.id;
 
   const { data: session, error: sessionError } = await admin
     .from("table_sessions")
@@ -113,7 +124,7 @@ Deno.serve(async (req) => {
       table_id: session.table_id,
       reason: (reason as string | null) ?? null,
       call_type: callType,
-      cash_payment_participant_id: callType === "cash_payment" ? participant.id : null,
+      cash_payment_participant_id: callType === "cash_payment" ? cashPaymentAnchorId : null,
     })
     .select("id, status, created_at")
     .single();

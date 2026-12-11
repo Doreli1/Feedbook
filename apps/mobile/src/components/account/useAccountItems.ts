@@ -182,6 +182,21 @@ export function useAccountItems(sessionId: string | null) {
         .on('postgres_changes', { event: '*', schema: 'public', table: 'order_items' }, () => {
           void refresh();
         })
+        // Real gap found live (2026-12-09, explicit user report): adding a
+        // priced add-on to an ALREADY-PLACED order_item (the "ערכו שינויים
+        // במנה" edit flow) only inserts into order_item_modifiers — it
+        // never touches order_items itself, so this channel never fired for
+        // it, leaving every OTHER participant's screen silently missing
+        // that add-on's price until they reopened the whole session (the
+        // owning diner's own device always saw it correctly, via its own
+        // explicit post-edit refetch, masking this for a solo diner). Fixed
+        // together with the matching RLS gap on this table itself
+        // (20261209090000_item_share_and_modifiers_session_visibility.sql)
+        // — reading it at all was blocked for a non-owning participant
+        // before that migration, independent of this subscription.
+        .on('postgres_changes', { event: '*', schema: 'public', table: 'order_item_modifiers' }, () => {
+          void refresh();
+        })
         .subscribe((status, err) => {
           if (status === 'SUBSCRIBED') {
             // Catches exactly the gap above: whatever changed while this
