@@ -1,0 +1,37 @@
+-- Real, systemic gap found live (2026-12-12, explicit user report: diners
+-- Uri/Dor/Shimon's own "ניהול חשבון" screens needed a manual screen refresh
+-- to see orders placed elsewhere during the same live session) — same
+-- shape of bug as 20260919160000_realtime_publication_tables.sql's own
+-- discovery: `order_item_modifiers` was never added to the
+-- `supabase_realtime` publication, even though both useAccountItems.ts
+-- (mobile) and useAccounts.ts (Web Admin AccountsScreen.tsx) already
+-- subscribe to it via postgres_changes — a subscription to a table outside
+-- the publication connects (status SUBSCRIBED) but never actually receives
+-- an event, exactly the "silently inert" failure mode that migration's own
+-- comment describes.
+--
+-- order_items itself is already in the publication, so a brand-new order's
+-- own row still showed up live — this gap only ever hid a dish's priced
+-- add-ons/modifiers (added at order time, or via the "ערכו שינויים במנה"
+-- post-order edit flow), which is exactly what made a live multi-diner test
+-- with ordinary modifier-bearing dishes look like nothing updates without a
+-- refresh. 20261209090000_item_share_and_modifiers_session_visibility.sql
+-- already fixed this table's own RLS SELECT policy for every session
+-- participant, not just the orderer, but stopped short of the publication
+-- membership fixed here.
+alter publication supabase_realtime add table order_item_modifiers;
+
+-- Same shape of gap found live again the next day (2026-12-13, explicit
+-- user report): a 3-way "joining someone already linked" personal-account-
+-- merge request (propose-personal-account-merge /
+-- respond-to-personal-account-merge, 20261208110000_personal_account_merge.sql)
+-- never showed its own approve/decline modal (GlobalBillingLinkListener.tsx)
+-- to either the target or the owner. usePersonalAccountMergeRequests.ts
+-- fetches once on mount and otherwise relies entirely on a postgres_changes
+-- subscription on this table to catch a request created afterward — with
+-- no polling fallback, a request that lands after the initial fetch is
+-- invisible until a full app reload, exactly what was observed. Audited
+-- every table any postgres_changes subscription in either app actually
+-- listens to against this publication's membership (2026-12-13) — these
+-- two tables were the only gaps found; everything else already matched.
+alter publication supabase_realtime add table personal_account_merge_requests;

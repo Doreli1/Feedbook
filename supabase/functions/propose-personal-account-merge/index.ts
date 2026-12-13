@@ -115,23 +115,37 @@ Deno.serve(async (req) => {
   if (target.left_at !== null) {
     return errorResponse("PARTICIPANT_ALREADY_LEFT", "The selected participant has already paid and left", 409);
   }
-  // This endpoint is specifically for the already-linked-elsewhere case —
-  // a free target should go through link-personal-account-members's own
-  // normal flow instead.
-  if (!target.billed_to_participant_id) {
-    return errorResponse("NOT_ALREADY_LINKED", "The selected participant is not linked to another account", 409);
-  }
-  const ownerParticipantId = target.billed_to_participant_id as string;
+
+  // Real bug found live (2026-12-13, explicit user report): this used to
+  // require the TAPPED participant to themselves be a dependent
+  // (billed_to_participant_id set) — Shimon tapping Uri (Dor's dependent)
+  // worked, but Shimon tapping Dor HIMSELF (the owner) fell through to
+  // link-personal-account-members's plain flow instead, which only checked
+  // whether the tapped target is someone ELSE's dependent, never whether
+  // the tapped target already owns a group of their own — silently
+  // creating an invalid two-level chain (Uri -> Dor -> Shimon) and never
+  // notifying Uri at all. Now resolves whichever role the tapped
+  // participant actually plays: a dependent (existing path) or an owner
+  // with their own dependent (new path) — same narrow-topology/approval
+  // rules either way, just entering from either end of the same pair.
+  const ownerParticipantId = target.billed_to_participant_id ?? target.id;
 
   // The narrow supported case, re-checked from scratch: the owner must
-  // have EXACTLY ONE dependent (the target itself) — any more and this is
-  // a bigger-than-supported topology. The caller must have no group of
-  // their own either direction (not already an owner with dependents, not
-  // already someone else's dependent).
+  // have EXACTLY ONE dependent — any more and this is a bigger-than-
+  // supported topology. The caller must have no group of their own either
+  // direction (not already an owner with dependents, not already someone
+  // else's dependent).
   const [{ data: ownerDependents }, { data: callerDependents }] = await Promise.all([
     admin.from("session_participants").select("id").eq("billed_to_participant_id", ownerParticipantId),
     admin.from("session_participants").select("id").eq("billed_to_participant_id", caller.id),
   ]);
+  // Tapping a participant who is neither a dependent of anyone nor an
+  // owner with a dependent of their own is a genuinely free target —
+  // link-personal-account-members's own normal flow is the right one for
+  // that, not this endpoint.
+  if (!target.billed_to_participant_id && (ownerDependents?.length ?? 0) === 0) {
+    return errorResponse("NOT_ALREADY_LINKED", "The selected participant is not linked to another account", 409);
+  }
   const unmergeable =
     (ownerDependents?.length ?? 0) !== 1 || caller.billed_to_participant_id !== null || (callerDependents?.length ?? 0) > 0;
   if (unmergeable) {
@@ -141,6 +155,11 @@ Deno.serve(async (req) => {
       409,
     );
   }
+  // The actual dependent half of the pair, stored as this request's own
+  // target_participant_id regardless of which end the caller tapped — the
+  // table's own shape (one target, one owner) only ever describes the
+  // dependent/owner pair itself.
+  const realTargetParticipantId = target.billed_to_participant_id ? target.id : (ownerDependents as { id: string }[])[0].id;
 
   // No overlapping pending merge request already in flight for any of the
   // three participants involved.
@@ -150,7 +169,7 @@ Deno.serve(async (req) => {
     .eq("status", "pending")
     .or(
       `initiator_participant_id.eq.${caller.id},target_participant_id.eq.${caller.id},owner_participant_id.eq.${caller.id},` +
-        `initiator_participant_id.eq.${targetParticipantId},target_participant_id.eq.${targetParticipantId},owner_participant_id.eq.${targetParticipantId},` +
+        `initiator_participant_id.eq.${realTargetParticipantId},target_participant_id.eq.${realTargetParticipantId},owner_participant_id.eq.${realTargetParticipantId},` +
         `initiator_participant_id.eq.${ownerParticipantId},target_participant_id.eq.${ownerParticipantId},owner_participant_id.eq.${ownerParticipantId}`,
     )
     .limit(1);
@@ -160,7 +179,7 @@ Deno.serve(async (req) => {
 
   const { data: mergeRequest, error: insertError } = await admin
     .from("personal_account_merge_requests")
-    .insert({ session_id: sessionId, initiator_participant_id: caller.id, target_participant_id: targetParticipantId, owner_participant_id: ownerParticipantId })
+    .insert({ session_id: sessionId, initiator_participant_id: caller.id, target_participant_id: realTargetParticipantId, owner_participant_id: ownerParticipantId })
     .select("id")
     .single();
   if (insertError || !mergeRequest) {
@@ -173,7 +192,7 @@ Deno.serve(async (req) => {
   // logged, not surfaced as a failure to the initiator.
   const [{ data: callerProfile }, { data: targetRow }, { data: ownerRow }] = await Promise.all([
     admin.from("user_profiles").select("display_name, gender").eq("user_id", callerId).maybeSingle(),
-    admin.from("session_participants").select("user_id").eq("id", targetParticipantId).maybeSingle(),
+    admin.from("session_participants").select("user_id").eq("id", realTargetParticipantId).maybeSingle(),
     admin.from("session_participants").select("user_id").eq("id", ownerParticipantId).maybeSingle(),
   ]);
   const callerName = (callerProfile?.display_name ?? "").trim() || "חבר שולחן";

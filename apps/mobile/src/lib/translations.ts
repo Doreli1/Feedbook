@@ -125,6 +125,30 @@ const translations = {
     signOutConfirmMessage:
       'התנתקות תוביל להסתרת כל המידע האישי שלכם באופן זמני, בכדי לראות אותו שוב, פשוט התחברו חזרה לחשבונכם.',
 
+    // Order history + review verification gate (2026-12-09, explicit user
+    // request) — "הזמנות עבר" tile destination, and the mail icon's
+    // payment_completed link, both land here. See order-history.tsx and
+    // ReviewVerificationModal.tsx.
+    pastOrdersEmpty: 'עדיין אין לכם הזמנות קודמות.',
+    writeReviewButton: 'כתבו חוות דעת',
+    reviewAlreadySubmittedBadge: 'חוות דעת נכתבה',
+    reviewVerificationTitle: 'אימות חשבון לכתיבת חוות דעת',
+    reviewVerificationAccountLabel: 'מספר חשבון',
+    reviewVerificationCodeLabel: 'קוד סודי',
+    // Biometric/device-PIN gate shown before revealing the secret code
+    // field below — same pattern as changePasswordAuthPrompt/
+    // paymentAuthPrompt above, see ReviewVerificationModal.tsx.
+    reviewVerificationRevealPrompt: 'אמתו את זהותכם כדי לחשוף את הקוד הסודי',
+    reviewVerificationMismatchTitle: 'האימות נכשל',
+    reviewVerificationMismatch: 'הפרטים שהוזנו אינם תואמים לחשבון מההזמנה הזו. נסו שוב.',
+    reviewVerificationSubmit: 'דרגו את המנה שלכם',
+    // Replaces the inert trailing sentence that used to be baked into the
+    // payment_completed notification body (confirm-card-payment/confirm-
+    // cash-payment) — now a real link, same text, pointing at order-history.
+    reviewInviteLink: 'אנו נשמח לשמוע איך הייתה החוויה שלכם',
+    writeReviewTitle: 'כתיבת חוות דעת',
+    writeReviewComingSoon: 'מסך כתיבת חוות הדעת ייבנה כאן בקרוב.',
+
     // M-06 QR scan
     invalidQrScanned: 'קוד ה-QR שנסרק אינו שייך ל-Feedbook. ודאו שאתם סורקים את הקוד שעל השולחן.',
     cameraPermissionMessage: 'כדי לסרוק את קוד ה-QR של השולחן, Feedbook צריכה גישה למצלמה.',
@@ -527,9 +551,25 @@ const translations = {
     // entirely; shown now, with this note naming who they're already
     // linked to, in their own section with a dedicated tap target (not a
     // checkbox) that starts the merge-request flow below.
-    addAccountMembersAlreadyLinkedLabel: 'כבר מקושר/ת לחשבון של {name}',
+    addAccountMembersAlreadyLinkedLabel: 'כבר {linkedVerb} לחשבון של {name}',
+    // Real bug found live (2026-12-13, explicit user report): tapping the
+    // OWNER of an existing group directly (not one of their dependents)
+    // used to look like a free target entirely — this label/dialog variant
+    // covers that direction too, naming the owner's existing dependent
+    // instead of an owner (the tapped person already IS the owner here).
+    addAccountMembersAlreadyLinkedLabelOwner: 'כבר {managesVerb} חשבון משותף עם {name}',
     mergeWarningTitle: 'כבר מקושר/ת לחשבון אחר',
-    mergeWarningMessage: '{name} כבר מקושר/ת לחשבון המשותף של {ownerName}. להמשיך בכל זאת? אם שניכם תאשרו, תצטרפו שלושתכם לחשבון אחד בחלוקה שווה.',
+    // {linkedVerb}/{managesVerb} (2026-12-13, explicit user request): every
+    // other message in this feature family resolves the REAL gender of the
+    // specific person it names when that data is available (see
+    // GlobalBillingLinkListener.tsx's own buildPersonalAccountLinkRequestMessageHe) —
+    // this one used to hardcode the slash-notation fallback unconditionally
+    // instead of ever checking friend/mergeTarget's own known gender. Fixed
+    // at the call site (bill-summary.tsx), not here — the English strings
+    // below don't need either token at all (no gender agreement), and
+    // String.replace on a token that isn't present is a harmless no-op.
+    mergeWarningMessage: '{name} כבר {linkedVerb} לחשבון המשותף של {ownerName}. להמשיך בכל זאת? אם שניכם תאשרו, תצטרפו שלושתכם לחשבון אחד בחלוקה שווה.',
+    mergeWarningMessageOwner: '{name} כבר {managesVerb} חשבון משותף עם {otherName}. להמשיך בכל זאת? אם שניהם יאשרו, תצטרפו שלושתכם לחשבון אחד בחלוקה שווה.',
     // ALREADY_LINKED_UNMERGEABLE — the narrow supported case doesn't apply
     // (the existing owner has another dependent besides the target, or
     // this diner already owns/belongs to a group of their own). Explains
@@ -539,7 +579,10 @@ const translations = {
     mergeProposeFailedTitle: 'לא הצלחנו לשלוח את הבקשה',
     mergeProposeFailedMessage: 'משהו השתבש בשליחת הבקשה. נסו שוב בעוד רגע.',
     mergeRequestSentTitle: 'הבקשה נשלחה',
-    mergeRequestSentMessage: 'הבקשה נשלחה ל-{name} ולבעל/ת החשבון המשותף שלו/ה. ההצטרפות תתבצע רק אחרי ששניהם יאשרו.',
+    // Role-neutral on purpose (2026-12-13) — covers both directions
+    // (tapping the dependent or tapping the owner directly) with one
+    // message, since "the other party" is correct either way.
+    mergeRequestSentMessage: 'הבקשה נשלחה ל-{name} ולצד הנוסף בחשבון המשותף שלו/ה. ההצטרפות תתבצע רק אחרי ששניהם יאשרו.',
     // "!" info button next to the heading above the carousel (2026-11-15,
     // explicit request) — same small light-blue circle + information-outline
     // icon convention as AccountScreen.tsx's own info button, explaining
@@ -565,7 +608,18 @@ const translations = {
     // "סכום", not "הזמנה" (2026-11-15, explicit correction) — this line (and
     // its two siblings below) is a money figure to pay, not a description of
     // what was ordered.
-    billSummaryMyOwnOrderLabel: 'הסכום האישי שלך',
+    //
+    // Real fix (2026-12-13, explicit user report + explicit choice of this
+    // fix over restructuring the screen): "הסכום האישי שלך" read, to a live
+    // tester, as "my own total" — reasonable, since that's literally what
+    // the words say — so seeing 37 ₪ there (just the poolable remainder,
+    // once a shared dish's own line sits separately below) looked like a
+    // bug even though billSummaryOverallTotalLabel further down already
+    // shows the real, correct total (97 ₪). Reworded to name exactly what
+    // this figure actually is — the part of the order that ISN'T part of
+    // any item-share — so a smaller number here reads as expected, not as a
+    // missing 120 ₪.
+    billSummaryMyOwnOrderLabel: 'הסכום שלא שותף',
     // Per-member breakdown line (2026-11-26, explicit user request) — "הסכום
     // של {name}", not a bare name, so it reads as one itemized list with
     // billSummaryMyOwnOrderLabel above it, same "סכום" convention.
@@ -802,9 +856,21 @@ const translations = {
     itemSharePickerFailedMessage: 'לא הצלחנו לשלוח את בקשת השיתוף. נסו שוב.',
     itemSharePickerAlreadySharedMessage: 'הפריט הזה כבר משותף או ממתין לאישור שיתוף.',
     itemSharePickerParticipantLeftMessage: 'אחד מהחברים שבחרתם כבר שילם ועזב.',
-    itemShareStatusPendingLabel: 'ממתין לאישור שיתוף',
-    itemShareStatusResolvedLabel: 'משותף',
-    itemShareStatusDeclinedLabel: 'סירב/ה לשתף',
+    // {waitingVerb}/{sharedVerb}/{declineVerb} (2026-12-13, explicit user
+    // request): these three describe ONE SPECIFIC INVITEE next to their own
+    // name in the status popover (AccountScreen.tsx) and used to hardcode
+    // either a bare masculine form or a slash-notation stand-in regardless
+    // of that invitee's own known gender — same gap class as
+    // sharedItemsFromLabel's own {sharedVerb} token, fixed the same way:
+    // resolved at the call site from that invitee's real gender when set.
+    // The popover's own TITLE reuses the pending/resolved keys too, but
+    // impersonally (describing the request overall, not any one person) —
+    // that call site supplies the neutral masculine default explicitly.
+    // English has no gendering, so its own strings below have no tokens —
+    // the .replace() calls for them are simply no-ops there.
+    itemShareStatusPendingLabel: '{waitingVerb} לאישור שיתוף',
+    itemShareStatusResolvedLabel: '{sharedVerb}',
+    itemShareStatusDeclinedLabel: '{declineVerb} לשתף',
     itemShareRequestTitle: 'בקשת שיתוף פריט',
     itemShareRequestMessage: '{name} מבקש/ת לחלק איתך שווה בשווה פריט מההזמנה. לאשר?',
     itemShareRequestFailedTitle: 'השליחה נכשלה',
@@ -930,6 +996,20 @@ const translations = {
     signOutConfirmTitle: 'Are you sure you want to sign out?',
     signOutConfirmMessage:
       'Signing out will temporarily hide all your personal information; to see it again, simply sign back into your account.',
+
+    pastOrdersEmpty: "You don't have any past orders yet.",
+    writeReviewButton: 'Write a review',
+    reviewAlreadySubmittedBadge: 'Review submitted',
+    reviewVerificationTitle: 'Verify your account to write a review',
+    reviewVerificationAccountLabel: 'Account number',
+    reviewVerificationCodeLabel: 'Secret code',
+    reviewVerificationRevealPrompt: 'Verify your identity to reveal the secret code',
+    reviewVerificationMismatchTitle: 'Verification failed',
+    reviewVerificationMismatch: "These details don't match the account from that order. Try again.",
+    reviewVerificationSubmit: 'Rate your dish',
+    reviewInviteLink: "We'd love to hear how your experience was",
+    writeReviewTitle: 'Write a review',
+    writeReviewComingSoon: 'The review form will be built here soon.',
 
     invalidQrScanned: "This QR code doesn't belong to Feedbook. Make sure you're scanning the code on the table.",
     cameraPermissionMessage: "To scan the table's QR code, Feedbook needs camera access.",
@@ -1200,21 +1280,32 @@ const translations = {
     addAccountMembersFailedTitle: "We couldn't add them",
     addAccountMembersFailedMessage: 'Something went wrong adding them to your account. Please try again in a moment.',
     addAccountMembersAlreadyLinkedLabel: 'Already linked to {name}’s account',
+    // Real bug found live (2026-12-13, explicit user report): tapping the
+    // OWNER of an existing group directly (not one of their dependents)
+    // used to look like a free target entirely — this label/dialog variant
+    // covers that direction too, naming the owner's existing dependent
+    // instead of an owner (the tapped person already IS the owner here).
+    addAccountMembersAlreadyLinkedLabelOwner: 'Already manages a shared account with {name}',
     mergeWarningTitle: 'Already linked to another account',
     mergeWarningMessage:
       '{name} is already linked to {ownerName}’s shared account. Continue anyway? If you both approve, all three of you will join one account with an even split.',
+    mergeWarningMessageOwner:
+      '{name} already manages a shared account with {otherName}. Continue anyway? If both of them approve, all three of you will join one account with an even split.',
     mergeUnmergeableTitle: "Can't merge groups",
     mergeUnmergeableMessage:
       "Merging two existing billing groups isn't supported. To join, the existing shared account needs to be split back into separate personal accounts first, then try again.",
     mergeProposeFailedTitle: "We couldn't send the request",
     mergeProposeFailedMessage: 'Something went wrong sending the request. Please try again in a moment.',
     mergeRequestSentTitle: 'Request sent',
-    mergeRequestSentMessage: "The request was sent to {name} and the owner of their shared account. Joining only happens once both of them approve.",
+    // Role-neutral on purpose (2026-12-13) — covers both directions
+    // (tapping the dependent or tapping the owner directly) with one
+    // message, since "the other party" is correct either way.
+    mergeRequestSentMessage: "The request was sent to {name} and the other party in their shared account. Joining only happens once both of them approve.",
     addAccountMembersInfoTitle: 'What does adding a member to your personal account mean?',
     addAccountMembersInfoExplanation: "When you add other members from the table to your personal account, their orders become part of your account — so you can pay for them, or split the total evenly between you.",
     billSummaryOverallTotalLabel: 'Overall total',
     billSummaryBreakdownTitle: 'Billing breakdown',
-    billSummaryMyOwnOrderLabel: 'Your own amount',
+    billSummaryMyOwnOrderLabel: 'Amount not shared',
     billSummaryMemberOrderLabel: "{name}'s amount",
     includedItemShareSectionTitle: 'Included in the payment',
     billSummaryTotalLabel: 'Total',

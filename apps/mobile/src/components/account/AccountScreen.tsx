@@ -793,17 +793,29 @@ function AccountItemsTable({
       <View className="flex-1 items-center justify-center bg-black/40 px-6">
         <View className="w-full max-w-sm rounded-2xl bg-white p-5">
           <Text className="mb-3 text-lg font-bold text-[#1B2430]" style={{ textAlign: physicalReadingStart(isRTL) }}>
-            {t(popoverIsPending ? 'itemShareStatusPendingLabel' : 'itemShareStatusResolvedLabel')}
+            {popoverIsPending
+              ? t('itemShareStatusPendingLabel').replace('{waitingVerb}', 'ממתין')
+              : t('itemShareStatusResolvedLabel').replace('{sharedVerb}', 'משותף')}
           </Text>
           <View className="mb-3" style={{ gap: 4 }}>
             {(popoverRequest?.invites ?? []).map((invite) => {
               const name = participantById.get(invite.inviteeParticipantId)?.displayName ?? '?';
+              const inviteeGender = participantById.get(invite.inviteeParticipantId)?.gender;
               const statusLabel =
                 invite.status === 'accepted'
-                  ? t('itemShareStatusResolvedLabel')
+                  ? t('itemShareStatusResolvedLabel').replace(
+                      '{sharedVerb}',
+                      inviteeGender === 'male' ? 'משותף' : inviteeGender === 'female' ? 'משותפת' : 'משותף/ת',
+                    )
                   : invite.status === 'declined'
-                    ? t('itemShareStatusDeclinedLabel')
-                    : t('itemShareStatusPendingLabel');
+                    ? t('itemShareStatusDeclinedLabel').replace(
+                        '{declineVerb}',
+                        inviteeGender === 'male' ? 'סירב' : inviteeGender === 'female' ? 'סירבה' : 'סירב/ה',
+                      )
+                    : t('itemShareStatusPendingLabel').replace(
+                        '{waitingVerb}',
+                        inviteeGender === 'male' ? 'ממתין' : inviteeGender === 'female' ? 'ממתינה' : 'ממתין/ה',
+                      );
               return (
                 <Text key={invite.id} className="text-sm" style={{ color: colors.ink, textAlign: physicalReadingStart(isRTL) }}>
                   {name} — {statusLabel}
@@ -992,6 +1004,16 @@ export function AccountScreen({
   // dish, same as the regular table's own mergeAccountItems, so a dish
   // ordered more than once shows one row with a real quantity instead of
   // its name repeated.
+  // Moved up from further below (unchanged otherwise) so sharedOrdererGroups
+  // can read combinedGroupParticipantIds — see that useMemo's own new
+  // containment-filter comment for why.
+  const me = participants.find((p) => p.participantId === participantId);
+  const billedToParticipantId = me?.billedToParticipantId ?? null;
+  const groupAnchorId = billedToParticipantId ?? participantId;
+  const billingGroupMembers = participants.filter((p) => p.billedToParticipantId === groupAnchorId && p.leftAt === null);
+  const hasBillingGroup = billingGroupMembers.length > 0;
+  const combinedGroupParticipantIds = [groupAnchorId, ...billingGroupMembers.map((m) => m.participantId)];
+
   const sharedOrdererGroups = useMemo(() => {
     const groups = new Map<string, SharedOrdererGroup>();
     for (const request of itemShareRequests) {
@@ -1025,8 +1047,38 @@ export function AccountScreen({
         });
       }
     }
-    return Array.from(groups.values());
-  }, [itemShareRequests, items, participants, participantId]);
+    // Real bug found live (2026-12-12, explicit user report): a group
+    // stayed in this list with an empty dishRows array once every dish it
+    // ever held got cancelled on the restaurant's side — `items` (above)
+    // already excludes cancelled order_items by design (useAccountItems.ts's
+    // own comment: "this is a live running bill, not the ... audit
+    // history"), so requestItems/dishRows for that request collapses to []
+    // without this request itself ever leaving itemShareRequests. The
+    // outer render only ever checked sharedOrdererGroups.length > 0, so the
+    // now-empty card rendered anyway — a "פריטים משותפים" section with its
+    // table header and caption but zero rows underneath.
+    //
+    // Real bug found live (2026-12-13, explicit user report): once this
+    // diner and the orderer of a resolved share both end up in the SAME
+    // even-split combined account (one of them added the other to their
+    // personal account AFTER the share), this card kept showing the share
+    // as if it were still a separate thing on top of the combined split —
+    // "אין היגיון... אם שני החברים החליטו להתחלק על הכל שווה בשווה אז
+    // החלוקה הזו ספציפית בטלה". It never is actually charged twice (the
+    // combined group's own myShareOfCombined/AccountScreen's myPayableAmount
+    // below already fold this participant's itemShareLocked into their real
+    // payable total exactly once, group or no group — see
+    // computeEffectiveAmountComponents's own comment) — this was a display-
+    // only bug. bill-summary.tsx already excludes a share this same way via
+    // its own containedItemShareLines (every other party already inside the
+    // viewer's combinedGroupParticipantIds); this list never had the
+    // equivalent check. ordererParticipantId is the only "other party" a
+    // card like this can have (one card per orderer), so the same
+    // containment test collapses to a single membership check.
+    return Array.from(groups.values()).filter(
+      (group) => group.dishRows.length > 0 && !combinedGroupParticipantIds.includes(group.ordererParticipantId),
+    );
+  }, [itemShareRequests, items, participants, participantId, combinedGroupParticipantIds]);
   // Forced personal-only for a bar regardless of subTab state (defensive —
   // subTab is never actually set to 'general' for a bar since that tab
   // isn't rendered below, but this keeps the filter itself the single
@@ -1122,9 +1174,10 @@ export function AccountScreen({
   // "someone else is covering this for me," so only that blocks the button;
   // 'even' (the default) sends this diner into bill-summary.tsx same as
   // anyone else, where it resolves and pays their own share of the SAME
-  // combined group (see that screen's own groupAnchorId comment).
-  const me = participants.find((p) => p.participantId === participantId);
-  const billedToParticipantId = me?.billedToParticipantId ?? null;
+  // combined group (see that screen's own groupAnchorId comment). me/
+  // billedToParticipantId themselves now declared earlier, alongside
+  // groupAnchorId/combinedGroupParticipantIds — see sharedOrdererGroups'
+  // own comment for why.
   const billedToPayer = billedToParticipantId ? (participants.find((p) => p.participantId === billedToParticipantId) ?? null) : null;
   const billedToSomeoneInFullMode = billedToParticipantId !== null && billedToPayer?.accountSplitMode === 'full';
 
@@ -1141,11 +1194,9 @@ export function AccountScreen({
   // billedToParticipantId when they're a dependent, or just themselves),
   // and effectiveSplitMode reads whichever side's own synced
   // account_split_mode actually applies (billedToPayer's for a dependent,
-  // this diner's own for an owner/solo diner).
-  const groupAnchorId = billedToParticipantId ?? participantId;
-  const billingGroupMembers = participants.filter((p) => p.billedToParticipantId === groupAnchorId && p.leftAt === null);
-  const hasBillingGroup = billingGroupMembers.length > 0;
-  const combinedGroupParticipantIds = [groupAnchorId, ...billingGroupMembers.map((m) => m.participantId)];
+  // this diner's own for an owner/solo diner). groupAnchorId/
+  // billingGroupMembers/hasBillingGroup/combinedGroupParticipantIds
+  // themselves now declared earlier too, same reason.
   // Real correction (2026-12-09, explicit user request, live report): this
   // used to be a raw items.reduce — every member's FULL unitPrice*quantity,
   // with zero item-share awareness — the exact same bug bill-summary.tsx's

@@ -286,10 +286,28 @@ export function BillSummaryModal({
   const combinedGroupParticipantsOrdered = [participantId, ...combinedGroupParticipantIds.filter((id) => id !== participantId)]
     .map((id) => participants.find((p) => p.participantId === id))
     .filter((p): p is (typeof participants)[number] => p != null);
+  // Real bug found live (2026-12-13, explicit user report): the
+  // already-linked-elsewhere detection below used to look only at a
+  // candidate's OWN billedToParticipantId — i.e. only caught tapping a
+  // DEPENDENT. Tapping the OWNER of an existing group directly (not one of
+  // their dependents) looked like a perfectly free target, since the
+  // owner's own billedToParticipantId is null — that silently routed
+  // through the plain link flow instead of the merge flow and never
+  // notified the owner's existing dependent at all. ownersWithDependents
+  // maps an owner's participantId to their (single, per this feature's own
+  // narrow scope) existing dependent, so both directions can be detected.
+  const ownersWithDependents = new Map<string, SessionParticipant>();
+  for (const p of participants) {
+    if (p.billedToParticipantId !== null && p.leftAt === null) {
+      const owner = participants.find((o) => o.participantId === p.billedToParticipantId);
+      if (owner) ownersWithDependents.set(owner.participantId, p);
+    }
+  }
   const eligibleFriends = participants.filter(
     (p) =>
       p.participantId !== participantId &&
       p.leftAt === null &&
+      !ownersWithDependents.has(p.participantId) &&
       ((p.billedToParticipantId === null && p.pendingBillingRequestFrom === null) ||
         p.billedToParticipantId === participantId ||
         p.pendingBillingRequestFrom === participantId),
@@ -300,9 +318,14 @@ export function BillSummaryModal({
   // unchanged). Shown here instead, in their own section of the same
   // picker, each with a note naming who they're already linked to and a
   // dedicated tap target that proposes a merge request rather than a
-  // plain checkbox — see mergeTarget's own state below.
+  // plain checkbox — see mergeTarget's own state below. Covers both
+  // directions now (see ownersWithDependents above): a dependent of
+  // someone else, or an owner who already has a dependent of their own.
   const alreadyLinkedElsewhereFriends = participants.filter(
-    (p) => p.participantId !== participantId && p.leftAt === null && p.billedToParticipantId !== null && p.billedToParticipantId !== participantId,
+    (p) =>
+      p.participantId !== participantId &&
+      p.leftAt === null &&
+      ((p.billedToParticipantId !== null && p.billedToParticipantId !== participantId) || ownersWithDependents.has(p.participantId)),
   );
   const [friendPickerOpen, setFriendPickerOpen] = useState(false);
   const [selectedFriendIds, setSelectedFriendIds] = useState<Set<string>>(new Set());
@@ -874,13 +897,34 @@ export function BillSummaryModal({
     }
 
     void refreshTippersToday();
-    const channel = supabase
-      .channel(`bill-summary-tippers-today-${rid}-${Math.random().toString(36).slice(2)}`)
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'payment_participant_shares' }, () => void refreshTippersToday())
-      .subscribe();
+    // Reconnect-on-close (2026-12-12, explicit user request, app-wide
+    // sweep) — see useAccountItems.ts's own identical fix for the full
+    // story on a dropped socket (CLOSED/CHANNEL_ERROR/TIMED_OUT) left dead
+    // with no reconnect.
+    let retryTimer: ReturnType<typeof setTimeout> | null = null;
+    let channel: ReturnType<typeof supabase.channel>;
+    function connect() {
+      channel = supabase
+        .channel(`bill-summary-tippers-today-${rid}-${Math.random().toString(36).slice(2)}`)
+        .on('postgres_changes', { event: '*', schema: 'public', table: 'payment_participant_shares' }, () => void refreshTippersToday())
+        .subscribe((status, err) => {
+          if (status === 'SUBSCRIBED') {
+            void refreshTippersToday();
+          } else if (status === 'CHANNEL_ERROR' || status === 'TIMED_OUT' || status === 'CLOSED') {
+            console.warn('bill-summary-tippers-today realtime subscribe failed', status, err);
+            void refreshTippersToday();
+            if (!cancelled) {
+              void supabase.removeChannel(channel);
+              retryTimer = setTimeout(connect, 3000);
+            }
+          }
+        });
+    }
+    connect();
 
     return () => {
       cancelled = true;
+      if (retryTimer) clearTimeout(retryTimer);
       void supabase.removeChannel(channel);
     };
   }, [restaurantId]);
@@ -1229,20 +1273,35 @@ export function BillSummaryModal({
               {t('billSummaryBreakdownTitle')}
             </Text>
           </View>
-          <View className="items-center justify-between py-3.5" style={{ flexDirection: rowDirection }}>
-            <Text className="text-base" style={{ color: colors.ink }}>
-              {t('billSummaryMyOwnOrderLabel')}
-            </Text>
-            <Text className="text-base font-semibold" style={{ color: colors.ink }}>
-              {/* 2026-12-08: shows the poolable portion PLUS any item-share
-                  line fully contained within this combined group (see
-                  myOwnLineAmount's own comment) — only a share with an
-                  outside party gets its own "פריטים משותפים" line below
-                  instead. Still always sums to exactly `subtotal` either
-                  way. */}
-              ₪{formatPrice(myOwnLineAmount)}
-            </Text>
-          </View>
+          {/* Real fix (2026-12-13, explicit user request): with NO item-share
+              at all touching this diner's own order, this row used to show
+              anyway — poolable (the WHOLE order, since nothing is locked)
+              under a label literally meaning "not shared", immediately
+              followed by billSummaryOverallTotalLabel showing that exact
+              same number again with no "פריטים משותפים" breakdown in
+              between to explain the repeat. Reads like a display bug on its
+              own. This row (and its sibling breakdown section below) now
+              only renders when there's an actual share to explain — either
+              shown separately or folded ("contained") into myOwnLineAmount
+              — same condition either way: myItemShareLines.length, checked
+              before either filter narrows it. A solo diner with zero shares
+              now goes straight from the card title to the one real total. */}
+          {myItemShareLines.length > 0 && (
+            <View className="items-center justify-between py-3.5" style={{ flexDirection: rowDirection }}>
+              <Text className="text-base" style={{ color: colors.ink }}>
+                {t('billSummaryMyOwnOrderLabel')}
+              </Text>
+              <Text className="text-base font-semibold" style={{ color: colors.ink }}>
+                {/* 2026-12-08: shows the poolable portion PLUS any item-share
+                    line fully contained within this combined group (see
+                    myOwnLineAmount's own comment) — only a share with an
+                    outside party gets its own "פריטים משותפים" line below
+                    instead. Still always sums to exactly `subtotal` either
+                    way. */}
+                ₪{formatPrice(myOwnLineAmount)}
+              </Text>
+            </View>
+          )}
           {/* "Split this item with table-mates" Phase 2 continued
               (2026-12-08, explicit user request, live report: "132 should
               visibly show as 120 + 12") — one row per dish behind this
@@ -2109,10 +2168,13 @@ export function BillSummaryModal({
                         {friend.displayName}
                       </Text>
                       <Text className="text-xs" style={{ color: colors.textMuted, textAlign: physicalReadingStart(isRTL) }}>
-                        {t('addAccountMembersAlreadyLinkedLabel').replace(
-                          '{name}',
-                          participants.find((p) => p.participantId === friend.billedToParticipantId)?.displayName ?? '',
-                        )}
+                        {ownersWithDependents.has(friend.participantId)
+                          ? t('addAccountMembersAlreadyLinkedLabelOwner')
+                              .replace('{managesVerb}', friend.gender === 'male' ? 'מנהל' : friend.gender === 'female' ? 'מנהלת' : 'מנהל/ת')
+                              .replace('{name}', ownersWithDependents.get(friend.participantId)?.displayName ?? '')
+                          : t('addAccountMembersAlreadyLinkedLabel')
+                              .replace('{linkedVerb}', friend.gender === 'male' ? 'מקושר' : friend.gender === 'female' ? 'מקושרת' : 'מקושר/ת')
+                              .replace('{name}', participants.find((p) => p.participantId === friend.billedToParticipantId)?.displayName ?? '')}
                       </Text>
                     </View>
                   </Pressable>
@@ -2161,9 +2223,15 @@ export function BillSummaryModal({
         title={t('mergeWarningTitle')}
         message={
           mergeTarget
-            ? t('mergeWarningMessage')
-                .replace('{name}', mergeTarget.displayName)
-                .replace('{ownerName}', participants.find((p) => p.participantId === mergeTarget.billedToParticipantId)?.displayName ?? '')
+            ? ownersWithDependents.has(mergeTarget.participantId)
+              ? t('mergeWarningMessageOwner')
+                  .replace('{name}', mergeTarget.displayName)
+                  .replace('{managesVerb}', mergeTarget.gender === 'male' ? 'מנהל' : mergeTarget.gender === 'female' ? 'מנהלת' : 'מנהל/ת')
+                  .replace('{otherName}', ownersWithDependents.get(mergeTarget.participantId)?.displayName ?? '')
+              : t('mergeWarningMessage')
+                  .replace('{name}', mergeTarget.displayName)
+                  .replace('{linkedVerb}', mergeTarget.gender === 'male' ? 'מקושר' : mergeTarget.gender === 'female' ? 'מקושרת' : 'מקושר/ת')
+                  .replace('{ownerName}', participants.find((p) => p.participantId === mergeTarget.billedToParticipantId)?.displayName ?? '')
             : ''
         }
         cancelLabel={t('back')}

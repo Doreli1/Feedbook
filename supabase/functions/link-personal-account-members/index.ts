@@ -172,6 +172,24 @@ Deno.serve(async (req) => {
     if (pendingElsewhere) {
       return errorResponse("REQUEST_ALREADY_PENDING", "One or more selected participants already have a pending request from someone else", 409);
     }
+    // Real bug found live (2026-12-13, explicit user report): a target who
+    // is themselves the OWNER of an existing group (not a dependent) passed
+    // every check above undetected — only the target's OWN
+    // billed_to_participant_id was ever checked, never whether anyone ELSE
+    // is billed to the target. Approving this request would have silently
+    // created an invalid two-level chain (the target's own existing
+    // dependent stays billed to the target, who in turn becomes billed to
+    // this caller) and never told that existing dependent anything at all.
+    // propose-personal-account-merge is the real flow for this direction
+    // too now — same ALREADY_LINKED code the client already handles by
+    // routing to the merge flow instead of a plain add.
+    const { data: targetsOwning } = await admin
+      .from("session_participants")
+      .select("id")
+      .in("billed_to_participant_id", targets.map((t) => t.id));
+    if ((targetsOwning ?? []).length > 0) {
+      return errorResponse("ALREADY_LINKED", "One or more selected participants already have their own shared account", 409);
+    }
   }
 
   const newMemberIds = new Set(targets.map((t) => t.id));
