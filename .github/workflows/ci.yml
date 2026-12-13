@@ -32,6 +32,14 @@ jobs:
       - name: Build
         run: pnpm turbo run build
 
+      # packages/item-share-math (2026-12-13) — the single shared
+      # implementation of the item-share split rule used by both apps/web
+      # and apps/mobile. Its test is what actually enforces "don't let the
+      # two apps' math drift apart again" — without this step, the test
+      # only runs if someone remembers to run it locally.
+      - name: Test
+        run: pnpm turbo run test
+
   security-audit:
     name: Dependency security audit
     runs-on: ubuntu-latest

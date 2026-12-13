@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
+import { splitSharedItemCost } from '@feedbook/item-share-math';
 import { supabase } from './supabase';
 
 export interface AccountOrderItem {
@@ -679,13 +680,23 @@ export function useAccounts(restaurantId: string | undefined) {
           const liveRequest = liveShareRequestByOrderItemId.get(item.id);
           const acceptedInvites = (liveRequest?.item_share_invites ?? []).filter((i) => i.status === 'accepted');
           if (!liveRequest || liveRequest.status !== 'resolved' || acceptedInvites.length === 0) continue;
-          const rawTotal = (item.unitPrice + item.modifierTotal) * item.quantity;
-          const divisor = 1 + acceptedInvites.length;
-          const proratedAmount = Math.round((rawTotal / divisor) * 100) / 100;
-          // This item was already added at its full raw value in the main
-          // loop above (the common, unshared case) — replace that with the
-          // orderer's own prorated slice now that we know it's locked.
-          participant.totalCost += proratedAmount - rawTotal;
+          // Base dish price only — modifierCost: 0 because this screen
+          // never merges a paid modifier into the dish row's own math
+          // (AccountsScreen.tsx's lineTotal is base-only too — a paid
+          // modifier always renders as its own, never-shared sub-row, so
+          // there's nothing of it for splitSharedItemCost to touch here).
+          const baseTotal = item.unitPrice * item.quantity;
+          const { inviteeShare: proratedAmount } = splitSharedItemCost({
+            baseCost: baseTotal,
+            modifierCost: 0,
+            acceptedInviteeCount: acceptedInvites.length,
+          });
+          // This item's BASE portion was already added at its full value in
+          // the main loop above (the common, unshared case) — replace that
+          // with the orderer's own prorated slice now that we know it's
+          // locked. The modifier portion (already folded into that same
+          // main-loop total) is untouched, so it stays fully the orderer's.
+          participant.totalCost += proratedAmount - baseTotal;
           item.proratedAmount = proratedAmount;
           item.sharedWithDisplayNumbers = acceptedInvites.map((i) => displayNumberByParticipantId.get(i.invitee_participant_id) ?? '—');
           for (const invite of acceptedInvites) {

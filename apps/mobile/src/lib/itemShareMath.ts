@@ -1,3 +1,4 @@
+import { splitSharedItemCost } from '@feedbook/item-share-math';
 import type { AccountItem } from '../components/account/useAccountItems';
 import type { ItemShareRequest } from '../components/account/useItemShares';
 
@@ -95,7 +96,10 @@ export function computeEffectiveAmountComponents(items: AccountItem[], participa
     const request = findLiveOrdererRequestForItem(item.id, participantId, requests);
     const acceptedCount = request?.invites.filter((invite) => invite.status === 'accepted').length ?? 0;
     if (request && request.status === 'resolved' && acceptedCount > 0) {
-      itemShareLocked += Math.round((itemCost / acceptedDivisor(request)) * 100) / 100;
+      // modifierCost: 0 — a modifier is always its own separate,
+      // never-divided AccountItem here (see this file's own top comment),
+      // so there's nothing of it for splitSharedItemCost to touch.
+      itemShareLocked += splitSharedItemCost({ baseCost: itemCost, modifierCost: 0, acceptedInviteeCount: acceptedCount }).ordererShare;
     } else {
       poolable += itemCost;
     }
@@ -113,7 +117,7 @@ export function computeEffectiveAmountComponents(items: AccountItem[], participa
     for (const orderItemId of request.orderItemIds) {
       const item = items.find((candidate) => candidate.id === orderItemId);
       if (!item || item.participantId === participantId) continue;
-      itemShareLocked += Math.round(((item.unitPrice * item.quantity) / divisor) * 100) / 100;
+      itemShareLocked += splitSharedItemCost({ baseCost: item.unitPrice * item.quantity, modifierCost: 0, acceptedInviteeCount: divisor - 1 }).inviteeShare;
     }
   }
 
@@ -168,7 +172,7 @@ export function computeItemShareLines(items: AccountItem[], participantId: strin
     const acceptedInvites = request.invites.filter((invite) => invite.status === 'accepted');
     if (acceptedInvites.length === 0) continue;
     const itemCost = item.unitPrice * item.quantity;
-    const myShare = Math.round((itemCost / (1 + acceptedInvites.length)) * 100) / 100;
+    const myShare = splitSharedItemCost({ baseCost: itemCost, modifierCost: 0, acceptedInviteeCount: acceptedInvites.length }).ordererShare;
     lines.push({ dishName: item.dishName, myShare, otherParticipantIds: acceptedInvites.map((invite) => invite.inviteeParticipantId), direction: 'shared_out' });
   }
 
@@ -180,7 +184,7 @@ export function computeItemShareLines(items: AccountItem[], participantId: strin
     for (const orderItemId of request.orderItemIds) {
       const item = items.find((candidate) => candidate.id === orderItemId);
       if (!item || item.participantId === participantId) continue;
-      const myShare = Math.round(((item.unitPrice * item.quantity) / divisor) * 100) / 100;
+      const myShare = splitSharedItemCost({ baseCost: item.unitPrice * item.quantity, modifierCost: 0, acceptedInviteeCount: divisor - 1 }).inviteeShare;
       lines.push({ dishName: item.dishName, myShare, otherParticipantIds: [request.ordererParticipantId], direction: 'accepted_in' });
     }
   }
