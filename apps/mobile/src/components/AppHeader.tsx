@@ -579,6 +579,27 @@ export function HeaderMailIcon() {
                         <Text className="mt-0.5 text-xs leading-5 text-[#6E6A61]" style={{ textAlign: physicalReadingStart(isRTL) }}>
                           {n.body}
                         </Text>
+                        {/* Real link now (2026-12-09, explicit user request)
+                            — replaces what used to be the same sentence
+                            baked as inert text into the notification body
+                            itself (confirm-card-payment/confirm-cash-
+                            payment's own notificationBody, now trimmed of
+                            it) — see order-history.tsx. */}
+                        {n.type === 'payment_completed' && (
+                          <Pressable
+                            onPress={() => {
+                              setOpen(false);
+                              router.push('/order-history');
+                            }}
+                          >
+                            <Text
+                              className="mt-1 text-xs leading-5"
+                              style={{ textAlign: physicalReadingStart(isRTL), color: colors.skyLink, textDecorationLine: 'underline' }}
+                            >
+                              {t('reviewInviteLink')}
+                            </Text>
+                          </Pressable>
+                        )}
                         <Text className="mt-1 text-[10px] text-[#9CA3AF]" style={{ textAlign: physicalReadingStart(isRTL) }}>
                           {new Date(n.sentAt).toLocaleDateString()}
                         </Text>

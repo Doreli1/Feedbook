@@ -23,7 +23,6 @@ interface LockedRow {
 // approach already used for Web Admin's Stock/Tables) — content stays
 // empty/locked until its own milestone (Mobile UI Spec §1.2 table).
 const LOCKED_ROWS: LockedRow[] = [
-  { key: 'past-orders', labelKey: 'pastOrders', icon: 'receipt-outline' }, // Milestone 5
   { key: 'reviews', labelKey: 'myReviews', icon: 'star-outline' }, // Milestone 7
   { key: 'favorites', labelKey: 'myFavorites', icon: 'heart-outline' }, // Milestone 5
 ];
@@ -217,7 +216,18 @@ export default function ProfileScreen() {
         </View>
 
         <View className="mb-4 overflow-hidden rounded-xl bg-white" style={{ borderColor: colors.border, borderWidth: 1 }}>
-          <Pressable onPress={openEditName} className="items-center gap-3 px-4 py-4" style={{ flexDirection: rowDirection }}>
+          {/* Real screen now (2026-12-09, explicit user request) — moved out
+              of LOCKED_ROWS below into a normal navigable row, same shape as
+              editProfile/changePassword right under it. See
+              order-history.tsx. */}
+          <Pressable onPress={() => router.push('/order-history')} className="items-center gap-3 px-4 py-4" style={{ flexDirection: rowDirection }}>
+            <Ionicons name="receipt-outline" size={22} color={colors.textMuted} />
+            <Text className="flex-1 text-base text-[#1B2430]" style={{ textAlign: physicalReadingStart(isRTL) }}>
+              {t('pastOrders')}
+            </Text>
+            <Ionicons name={isRTL ? 'chevron-back' : 'chevron-forward'} size={16} color={colors.textMuted} />
+          </Pressable>
+          <Pressable onPress={openEditName} className="items-center gap-3 border-t px-4 py-4" style={{ flexDirection: rowDirection, borderColor: colors.border }}>
             <Ionicons name="pencil-outline" size={22} color={colors.textMuted} />
             <Text className="flex-1 text-base text-[#1B2430]" style={{ textAlign: physicalReadingStart(isRTL) }}>
               {t('editProfile')}

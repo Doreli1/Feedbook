@@ -133,6 +133,7 @@ export function OrderingScreen() {
   useEffect(() => {
     if (!sessionId || !participantId) return;
     const myParticipantId = participantId;
+    const mySessionId = sessionId;
     let cancelled = false;
 
     async function checkAndHandleClosedSession() {
@@ -154,19 +155,53 @@ export function OrderingScreen() {
       }
     }
 
-    const channel = supabase
-      .channel(`session-closed-guard-${sessionId}-${Math.random().toString(36).slice(2)}`)
-      .on(
-        'postgres_changes',
-        { event: 'UPDATE', schema: 'public', table: 'table_sessions', filter: `id=eq.${sessionId}` },
-        (payload) => {
-          if ((payload.new as { status?: string })?.status !== 'open') void checkAndHandleClosedSession();
-        },
-      )
-      .subscribe();
+    // Catches a closure that happened WHILE the channel was down (below) —
+    // the postgres_changes UPDATE payload that would normally trigger
+    // checkAndHandleClosedSession is gone for good once missed, so a fresh
+    // connect (including the very first one) re-checks the session's
+    // CURRENT status directly instead of waiting for another transition
+    // that may never come again this visit.
+    async function checkCurrentSessionStatus() {
+      const { data: session } = await supabase.from('table_sessions').select('status').eq('id', mySessionId).maybeSingle();
+      if (!cancelled && session && session.status !== 'open') void checkAndHandleClosedSession();
+    }
+
+    // Reconnect-on-close (2026-12-12, explicit user request, app-wide
+    // sweep) — a bare .subscribe() with no status callback left a dropped
+    // socket (CLOSED/CHANNEL_ERROR/TIMED_OUT) silently dead, same class of
+    // bug as useAccountItems.ts's own fix (see that file's own comment).
+    // No periodic poll backs this one up, unlike useOrderingAvailability.ts
+    // — a dead channel here means this guard never fires again for the
+    // rest of the visit, so the reconnect matters more, not less.
+    let retryTimer: ReturnType<typeof setTimeout> | null = null;
+    let channel: ReturnType<typeof supabase.channel>;
+    function connect() {
+      channel = supabase
+        .channel(`session-closed-guard-${sessionId}-${Math.random().toString(36).slice(2)}`)
+        .on(
+          'postgres_changes',
+          { event: 'UPDATE', schema: 'public', table: 'table_sessions', filter: `id=eq.${sessionId}` },
+          (payload) => {
+            if ((payload.new as { status?: string })?.status !== 'open') void checkAndHandleClosedSession();
+          },
+        )
+        .subscribe((status, err) => {
+          if (status === 'SUBSCRIBED') {
+            void checkCurrentSessionStatus();
+          } else if (status === 'CHANNEL_ERROR' || status === 'TIMED_OUT' || status === 'CLOSED') {
+            console.warn('session-closed-guard realtime subscribe failed', status, err);
+            if (!cancelled) {
+              void supabase.removeChannel(channel);
+              retryTimer = setTimeout(connect, 3000);
+            }
+          }
+        });
+    }
+    connect();
 
     return () => {
       cancelled = true;
+      if (retryTimer) clearTimeout(retryTimer);
       void supabase.removeChannel(channel);
     };
   }, [sessionId, participantId]);
