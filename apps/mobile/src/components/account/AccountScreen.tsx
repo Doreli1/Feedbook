@@ -1010,9 +1010,19 @@ export function AccountScreen({
   const me = participants.find((p) => p.participantId === participantId);
   const billedToParticipantId = me?.billedToParticipantId ?? null;
   const groupAnchorId = billedToParticipantId ?? participantId;
-  const billingGroupMembers = participants.filter((p) => p.billedToParticipantId === groupAnchorId && p.leftAt === null);
+  // Both memoized (2026-12-13) — a plain derived array/filter here gave
+  // sharedOrdererGroups' own useMemo below a dependency that's a new array
+  // reference every render, defeating its memoization entirely (caught by
+  // eslint's react-hooks/exhaustive-deps).
+  const billingGroupMembers = useMemo(
+    () => participants.filter((p) => p.billedToParticipantId === groupAnchorId && p.leftAt === null),
+    [participants, groupAnchorId],
+  );
   const hasBillingGroup = billingGroupMembers.length > 0;
-  const combinedGroupParticipantIds = [groupAnchorId, ...billingGroupMembers.map((m) => m.participantId)];
+  const combinedGroupParticipantIds = useMemo(
+    () => [groupAnchorId, ...billingGroupMembers.map((m) => m.participantId)],
+    [groupAnchorId, billingGroupMembers],
+  );
 
   const sharedOrdererGroups = useMemo(() => {
     const groups = new Map<string, SharedOrdererGroup>();
