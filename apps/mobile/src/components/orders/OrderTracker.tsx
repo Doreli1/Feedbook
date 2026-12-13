@@ -647,15 +647,40 @@ export function OrderTracker({ focusRequest, onFocusHandled }: { focusRequest?: 
     // describes for the real "cannot add postgres_changes callbacks ...
     // after subscribe()" crash found live 2026-11-09 — see that file's
     // comment for the full story.
-    const channel = supabase
-      .channel('order-status-' + sessionId + '-' + Math.random().toString(36).slice(2))
-      .on(
-        'postgres_changes',
-        { event: 'UPDATE', schema: 'public', table: 'order_items', filter: `order_id=in.(${orderIds.join(',')})` },
-        () => void fetchItems(),
-      )
-      .subscribe();
-    return () => void supabase.removeChannel(channel);
+    // Reconnect-on-close (2026-12-12, explicit user request, app-wide
+    // sweep) — a bare .subscribe() with no status callback left a dropped
+    // socket (CLOSED/CHANNEL_ERROR/TIMED_OUT) silently dead, same class of
+    // bug as useAccountItems.ts's own fix (see that file's own comment).
+    let cancelled = false;
+    let retryTimer: ReturnType<typeof setTimeout> | null = null;
+    let channel: ReturnType<typeof supabase.channel>;
+    function connect() {
+      channel = supabase
+        .channel('order-status-' + sessionId + '-' + Math.random().toString(36).slice(2))
+        .on(
+          'postgres_changes',
+          { event: 'UPDATE', schema: 'public', table: 'order_items', filter: `order_id=in.(${orderIds.join(',')})` },
+          () => void fetchItems(),
+        )
+        .subscribe((status, err) => {
+          if (status === 'SUBSCRIBED') {
+            void fetchItems();
+          } else if (status === 'CHANNEL_ERROR' || status === 'TIMED_OUT' || status === 'CLOSED') {
+            console.warn('order-status realtime subscribe failed', status, err);
+            void fetchItems();
+            if (!cancelled) {
+              void supabase.removeChannel(channel);
+              retryTimer = setTimeout(connect, 3000);
+            }
+          }
+        });
+    }
+    connect();
+    return () => {
+      cancelled = true;
+      if (retryTimer) clearTimeout(retryTimer);
+      void supabase.removeChannel(channel);
+    };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [sessionId, items.length > 0]);
 

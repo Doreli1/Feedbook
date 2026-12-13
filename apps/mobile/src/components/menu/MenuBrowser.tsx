@@ -132,18 +132,39 @@ export function useMenuData(restaurantId: string | null) {
     // hard Render Error, not a caught warning. See that file's own comment,
     // and useAccountItems.ts's/useSessionParticipants.ts's original fix for
     // this same bug class.
-    const channel = supabase
-      .channel(`menu-data-${rid}-${Math.random().toString(36).slice(2)}`)
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'menu_categories' }, () => void refresh())
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'dishes' }, () => void refresh())
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'dish_size_options' }, () => void refresh())
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'dish_modifier_groups' }, () => void refresh())
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'dish_modifier_options' }, () => void refresh())
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'modifier_option_serving_variants' }, () => void refresh())
-      .subscribe();
+    // Reconnect-on-close (2026-12-12, explicit user request, app-wide
+    // sweep) — a bare .subscribe() with no status callback left a dropped
+    // socket (CLOSED/CHANNEL_ERROR/TIMED_OUT) silently dead, same class of
+    // bug as useAccountItems.ts's own fix (see that file's own comment).
+    let retryTimer: ReturnType<typeof setTimeout> | null = null;
+    let channel: ReturnType<typeof supabase.channel>;
+    function connect() {
+      channel = supabase
+        .channel(`menu-data-${rid}-${Math.random().toString(36).slice(2)}`)
+        .on('postgres_changes', { event: '*', schema: 'public', table: 'menu_categories' }, () => void refresh())
+        .on('postgres_changes', { event: '*', schema: 'public', table: 'dishes' }, () => void refresh())
+        .on('postgres_changes', { event: '*', schema: 'public', table: 'dish_size_options' }, () => void refresh())
+        .on('postgres_changes', { event: '*', schema: 'public', table: 'dish_modifier_groups' }, () => void refresh())
+        .on('postgres_changes', { event: '*', schema: 'public', table: 'dish_modifier_options' }, () => void refresh())
+        .on('postgres_changes', { event: '*', schema: 'public', table: 'modifier_option_serving_variants' }, () => void refresh())
+        .subscribe((status, err) => {
+          if (status === 'SUBSCRIBED') {
+            void refresh();
+          } else if (status === 'CHANNEL_ERROR' || status === 'TIMED_OUT' || status === 'CLOSED') {
+            console.warn('menu-data realtime subscribe failed', status, err);
+            void refresh();
+            if (!cancelled) {
+              void supabase.removeChannel(channel);
+              retryTimer = setTimeout(connect, 3000);
+            }
+          }
+        });
+    }
+    connect();
 
     return () => {
       cancelled = true;
+      if (retryTimer) clearTimeout(retryTimer);
       void supabase.removeChannel(channel);
     };
   }, [restaurantId]);
@@ -249,12 +270,33 @@ function useDishOrderStats(restaurantId: string | null) {
 
     void refresh();
     // Unique per-mount suffix — see menu-data channel's own comment above.
-    const channel = supabase
-      .channel(`dish-order-stats-${rid}-${Math.random().toString(36).slice(2)}`)
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'order_items' }, () => void refresh())
-      .subscribe();
+    // Reconnect-on-close (2026-12-12, explicit user request, app-wide
+    // sweep) — see useAccountItems.ts's own identical fix for the full
+    // story on a dropped socket (CLOSED/CHANNEL_ERROR/TIMED_OUT) left dead
+    // with no reconnect.
+    let retryTimer: ReturnType<typeof setTimeout> | null = null;
+    let channel: ReturnType<typeof supabase.channel>;
+    function connect() {
+      channel = supabase
+        .channel(`dish-order-stats-${rid}-${Math.random().toString(36).slice(2)}`)
+        .on('postgres_changes', { event: '*', schema: 'public', table: 'order_items' }, () => void refresh())
+        .subscribe((status, err) => {
+          if (status === 'SUBSCRIBED') {
+            void refresh();
+          } else if (status === 'CHANNEL_ERROR' || status === 'TIMED_OUT' || status === 'CLOSED') {
+            console.warn('dish-order-stats realtime subscribe failed', status, err);
+            void refresh();
+            if (!cancelled) {
+              void supabase.removeChannel(channel);
+              retryTimer = setTimeout(connect, 3000);
+            }
+          }
+        });
+    }
+    connect();
     return () => {
       cancelled = true;
+      if (retryTimer) clearTimeout(retryTimer);
       void supabase.removeChannel(channel);
     };
   }, [restaurantId]);
@@ -296,32 +338,52 @@ function useDishPresence(restaurantId: string | null) {
   useEffect(() => {
     if (!restaurantId) return;
     const topic = `dish_presence:${restaurantId}`;
-    // Defense-in-depth for this hook's OWN Fast-Refresh remount race (not
-    // the cross-hook collision above, which the rewrite already removes):
-    // if this effect re-runs before its own previous cleanup's
-    // removeChannel finished, .channel() would otherwise hand back that
-    // still-subscribed instance and .on() would throw on it.
-    for (const existing of supabase.getChannels()) {
-      if (existing.topic === `realtime:${topic}`) void supabase.removeChannel(existing);
-    }
-    const channel = supabase.channel(topic, { config: { private: true } });
-    channelRef.current = channel;
-    channel.on('presence', { event: 'sync' }, () => {
-      const state = channel.presenceState<{ dish_id: string }>();
-      const next = new Map<string, number>();
-      for (const metas of Object.values(state)) {
-        for (const meta of metas) {
-          next.set(meta.dish_id, (next.get(meta.dish_id) ?? 0) + 1);
-        }
+    let cancelled = false;
+    let retryTimer: ReturnType<typeof setTimeout> | null = null;
+
+    function connect() {
+      // Defense-in-depth for this hook's OWN Fast-Refresh remount race (not
+      // the cross-hook collision above, which the rewrite already removes):
+      // if this effect re-runs before its own previous cleanup's
+      // removeChannel finished, .channel() would otherwise hand back that
+      // still-subscribed instance and .on() would throw on it.
+      for (const existing of supabase.getChannels()) {
+        if (existing.topic === `realtime:${topic}`) void supabase.removeChannel(existing);
       }
-      setCounts(next);
-    });
-    channel.subscribe((status, err) => {
-      if (status === 'CHANNEL_ERROR' || status === 'TIMED_OUT') console.warn('dish_presence subscribe failed', status, err);
-    });
+      const channel = supabase.channel(topic, { config: { private: true } });
+      channelRef.current = channel;
+      channel.on('presence', { event: 'sync' }, () => {
+        const state = channel.presenceState<{ dish_id: string }>();
+        const next = new Map<string, number>();
+        for (const metas of Object.values(state)) {
+          for (const meta of metas) {
+            next.set(meta.dish_id, (next.get(meta.dish_id) ?? 0) + 1);
+          }
+        }
+        setCounts(next);
+      });
+      channel.subscribe((status, err) => {
+        if (status === 'CHANNEL_ERROR' || status === 'TIMED_OUT' || status === 'CLOSED') {
+          // CLOSED added 2026-12-12 (explicit user request, app-wide
+          // sweep) — a real, distinct status never handled here, same
+          // class of bug as useAccountItems.ts's own fix. A dead presence
+          // channel used to freeze every "X צופים כרגע" count forever,
+          // and silently dropped this device's own trackDish calls too.
+          console.warn('dish_presence subscribe failed', status, err);
+          if (!cancelled) {
+            channelRef.current = null;
+            void supabase.removeChannel(channel);
+            retryTimer = setTimeout(connect, 3000);
+          }
+        }
+      });
+    }
+    connect();
     return () => {
+      cancelled = true;
+      if (retryTimer) clearTimeout(retryTimer);
+      if (channelRef.current) void supabase.removeChannel(channelRef.current);
       channelRef.current = null;
-      void supabase.removeChannel(channel);
     };
   }, [restaurantId]);
 
@@ -355,11 +417,34 @@ function useRestaurantInventoryBroadcast(restaurantId: string | null, onChange: 
   useEffect(() => {
     if (!restaurantId) return;
     const rid = restaurantId;
-    const channel = supabase
-      .channel(`restaurant_inventory:${rid}`, { config: { private: true } })
-      .on('broadcast', { event: 'changed' }, () => onChange())
-      .subscribe();
+    let cancelled = false;
+    let retryTimer: ReturnType<typeof setTimeout> | null = null;
+    let channel: ReturnType<typeof supabase.channel>;
+    function connect() {
+      channel = supabase
+        .channel(`restaurant_inventory:${rid}`, { config: { private: true } })
+        .on('broadcast', { event: 'changed' }, () => onChange())
+        .subscribe((status, err) => {
+          if (status === 'SUBSCRIBED') {
+            // Catch-up (2026-12-12, explicit user request, app-wide sweep)
+            // — a broadcast ping missed while disconnected is gone for
+            // good (unlike a postgres_changes refetch, there's no row to
+            // re-read), so the only way to recover is to just re-run
+            // onChange() the moment the channel is live again.
+            onChange();
+          } else if (status === 'CHANNEL_ERROR' || status === 'TIMED_OUT' || status === 'CLOSED') {
+            console.warn('restaurant_inventory subscribe failed', status, err);
+            if (!cancelled) {
+              void supabase.removeChannel(channel);
+              retryTimer = setTimeout(connect, 3000);
+            }
+          }
+        });
+    }
+    connect();
     return () => {
+      cancelled = true;
+      if (retryTimer) clearTimeout(retryTimer);
       void supabase.removeChannel(channel);
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps

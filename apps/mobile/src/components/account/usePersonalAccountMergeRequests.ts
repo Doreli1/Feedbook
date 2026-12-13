@@ -81,7 +81,11 @@ export function usePersonalAccountMergeRequests(sessionId: string | null, partic
         .subscribe((status, err) => {
           if (status === 'SUBSCRIBED') {
             void refresh();
-          } else if (status === 'CHANNEL_ERROR' || status === 'TIMED_OUT') {
+          } else if (status === 'CHANNEL_ERROR' || status === 'TIMED_OUT' || status === 'CLOSED') {
+            // CLOSED added 2026-12-12 (explicit user request, app-wide sweep)
+            // — see useAccountItems.ts's own identical fix for the full
+            // story on why this status, distinct from CHANNEL_ERROR/
+            // TIMED_OUT, was never handled anywhere in this codebase.
             console.warn('personal-account-merge realtime subscribe failed', status, err);
             void refresh();
             if (!cancelled) {

@@ -75,10 +75,35 @@ export function useBarStatus(restaurantId: string | undefined) {
 
   useEffect(() => {
     if (!restaurantId) return;
-    const channel = supabase
-      .channel(`bar-status-${restaurantId}`)
-      .on('postgres_changes', { event: 'UPDATE', schema: 'public', table: 'restaurants', filter: `id=eq.${restaurantId}` }, () => void refresh())
-      .subscribe();
+    // Reconnect-on-close (2026-12-12, explicit user request, app-wide
+    // sweep) — a bare .subscribe() with no status callback left a dropped
+    // socket (CLOSED/CHANNEL_ERROR/TIMED_OUT) silently dead until the next
+    // poll tick, same class of bug as mobile's own useAccountItems.ts fix.
+    // Channel name gets a random suffix per connect() attempt (unlike the
+    // original stable name) — reusing the exact same name immediately
+    // after removeChannel risks supabase-js handing back the still-
+    // tearing-down instance and throwing on .on().
+    let cancelled = false;
+    let retryTimer: ReturnType<typeof setTimeout> | null = null;
+    let channel: ReturnType<typeof supabase.channel>;
+    function connect() {
+      channel = supabase
+        .channel(`bar-status-${restaurantId}-${Math.random().toString(36).slice(2)}`)
+        .on('postgres_changes', { event: 'UPDATE', schema: 'public', table: 'restaurants', filter: `id=eq.${restaurantId}` }, () => void refresh())
+        .subscribe((status, err) => {
+          if (status === 'SUBSCRIBED') {
+            void refresh();
+          } else if (status === 'CHANNEL_ERROR' || status === 'TIMED_OUT' || status === 'CLOSED') {
+            console.warn('bar-status realtime subscribe failed', status, err);
+            void refresh();
+            if (!cancelled) {
+              void supabase.removeChannel(channel);
+              retryTimer = setTimeout(connect, 3000);
+            }
+          }
+        });
+    }
+    connect();
     const interval = setInterval(() => void refresh(), POLL_INTERVAL_MS);
     // A tab left in the background (or another app) can sit well past a
     // throttled interval timer — re-checking the instant it's looked at
@@ -89,6 +114,8 @@ export function useBarStatus(restaurantId: string | undefined) {
     }
     document.addEventListener('visibilitychange', onVisible);
     return () => {
+      cancelled = true;
+      if (retryTimer) clearTimeout(retryTimer);
       void supabase.removeChannel(channel);
       clearInterval(interval);
       document.removeEventListener('visibilitychange', onVisible);

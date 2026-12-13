@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import type { RealtimeChannel } from '@supabase/supabase-js';
 import { supabase } from '../../lib/supabase';
 
 export interface SessionParticipant {
@@ -63,6 +64,7 @@ export interface SessionParticipant {
 export function useSessionParticipants(sessionId: string | null) {
   const [participants, setParticipants] = useState<SessionParticipant[]>([]);
   const [loading, setLoading] = useState(true);
+  const channelRef = useRef<RealtimeChannel | null>(null);
 
   const refresh = useCallback(async () => {
     if (!sessionId) {
@@ -106,6 +108,8 @@ export function useSessionParticipants(sessionId: string | null) {
   // refresh() can actually see.
   useEffect(() => {
     if (!sessionId) return;
+    let cancelled = false;
+    let retryTimer: ReturnType<typeof setTimeout> | null = null;
     // Unique per-mount suffix — AccountScreen fully unmounts/remounts on every
     // tab switch (conditional `&&` render in OrderingScreen.tsx), and
     // removeChannel()'s unsubscribe is async. A name scoped only by sessionId
@@ -115,14 +119,40 @@ export function useSessionParticipants(sessionId: string | null) {
     // postgres_changes callbacks ... after subscribe()". A fresh name per
     // effect run sidesteps the race entirely — nothing outside this hook
     // depends on the channel name.
-    const channel = supabase
-      .channel(`session-participants-${sessionId}-${Math.random().toString(36).slice(2)}`)
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'session_participants', filter: `session_id=eq.${sessionId}` }, () => {
-        void refresh();
-      })
-      .subscribe();
+    function connect() {
+      const channel = supabase
+        .channel(`session-participants-${sessionId}-${Math.random().toString(36).slice(2)}`)
+        .on('postgres_changes', { event: '*', schema: 'public', table: 'session_participants', filter: `session_id=eq.${sessionId}` }, () => {
+          void refresh();
+        })
+        // Real gap found live (2026-12-12, explicit user report) — this
+        // subscription never checked its own connection status at all (a
+        // bare .subscribe() with no callback), the same silently-inert-
+        // channel class of bug useAccountItems.ts's own identical fix
+        // addresses (see that hook's own comment): a dropped socket
+        // (CLOSED/CHANNEL_ERROR/TIMED_OUT — app backgrounded, brief network
+        // loss during a real multi-device test) left this screen looking
+        // "live" while never hearing about another participant's change
+        // again, with no reconnect and no catch-up refresh.
+        .subscribe((status, err) => {
+          if (status === 'SUBSCRIBED') {
+            void refresh();
+          } else if (status === 'CHANNEL_ERROR' || status === 'TIMED_OUT' || status === 'CLOSED') {
+            console.warn('session-participants realtime subscribe failed', status, err);
+            void refresh();
+            if (!cancelled) {
+              void supabase.removeChannel(channel);
+              retryTimer = setTimeout(connect, 3000);
+            }
+          }
+        });
+      channelRef.current = channel;
+    }
+    connect();
     return () => {
-      void supabase.removeChannel(channel);
+      cancelled = true;
+      if (retryTimer) clearTimeout(retryTimer);
+      if (channelRef.current) void supabase.removeChannel(channelRef.current);
     };
   }, [sessionId, refresh]);
 

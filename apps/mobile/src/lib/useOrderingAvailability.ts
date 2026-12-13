@@ -81,15 +81,44 @@ export function useOrderingAvailability(restaurantId: string | null, isBarTable:
     // postgres_changes listener to an already-`subscribe()`d channel throws.
     // This hook was added 2026-11-04, after that lesson, without carrying it
     // forward. See those two files' own comments for the fuller history.
-    const channel = supabase
-      .channel(`ordering-availability-${restaurantId}-${Math.random().toString(36).slice(2)}`)
-      .on('postgres_changes', { event: 'UPDATE', schema: 'public', table: 'restaurants', filter: `id=eq.${restaurantId}` }, () => void refresh())
-      .subscribe();
+    //
+    // Reconnect-on-CLOSED (2026-12-12, explicit user request, app-wide
+    // sweep) — this channel used a bare .subscribe() with no status
+    // callback at all, so a dropped socket (CLOSED/CHANNEL_ERROR/TIMED_OUT
+    // — app backgrounded, brief network loss) left it dead with no
+    // reconnect, same class of bug as useAccountItems.ts's own fix. The
+    // 15s poll and AppState listener below already bound the real-world
+    // staleness this could cause, but a genuinely dead channel still means
+    // waiting out that poll instead of reacting instantly like every other
+    // screen — fixed the same way as everywhere else in this sweep.
+    let cancelled = false;
+    let retryTimer: ReturnType<typeof setTimeout> | null = null;
+    let channel: ReturnType<typeof supabase.channel>;
+    function connect() {
+      channel = supabase
+        .channel(`ordering-availability-${restaurantId}-${Math.random().toString(36).slice(2)}`)
+        .on('postgres_changes', { event: 'UPDATE', schema: 'public', table: 'restaurants', filter: `id=eq.${restaurantId}` }, () => void refresh())
+        .subscribe((status, err) => {
+          if (status === 'SUBSCRIBED') {
+            void refresh();
+          } else if (status === 'CHANNEL_ERROR' || status === 'TIMED_OUT' || status === 'CLOSED') {
+            console.warn('ordering-availability realtime subscribe failed', status, err);
+            void refresh();
+            if (!cancelled) {
+              void supabase.removeChannel(channel);
+              retryTimer = setTimeout(connect, 3000);
+            }
+          }
+        });
+    }
+    connect();
     const interval = setInterval(() => void refresh(), POLL_INTERVAL_MS);
     const subscription = AppState.addEventListener('change', (state) => {
       if (state === 'active') void refresh();
     });
     return () => {
+      cancelled = true;
+      if (retryTimer) clearTimeout(retryTimer);
       void supabase.removeChannel(channel);
       clearInterval(interval);
       subscription.remove();

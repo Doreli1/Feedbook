@@ -204,13 +204,38 @@ function ApprovedDashboard({
   // the Overview list updates the moment stock changes anywhere, including
   // from another staff member's screen.
   useEffect(() => {
-    const channel = supabase
-      .channel(`ingredients-${restaurant.id}`)
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'ingredients', filter: `restaurant_id=eq.${restaurant.id}` }, () =>
-        void refreshInventory(),
-      )
-      .subscribe();
-    return () => void supabase.removeChannel(channel);
+    // Reconnect-on-close (2026-12-12, explicit user request, app-wide
+    // sweep) — a bare .subscribe() with no status callback left a dropped
+    // socket (CLOSED/CHANNEL_ERROR/TIMED_OUT) silently dead, same class of
+    // bug as mobile's own useAccountItems.ts fix.
+    let cancelled = false;
+    let retryTimer: ReturnType<typeof setTimeout> | null = null;
+    let channel: ReturnType<typeof supabase.channel>;
+    function connect() {
+      channel = supabase
+        .channel(`ingredients-${restaurant.id}-${Math.random().toString(36).slice(2)}`)
+        .on('postgres_changes', { event: '*', schema: 'public', table: 'ingredients', filter: `restaurant_id=eq.${restaurant.id}` }, () =>
+          void refreshInventory(),
+        )
+        .subscribe((status, err) => {
+          if (status === 'SUBSCRIBED') {
+            void refreshInventory();
+          } else if (status === 'CHANNEL_ERROR' || status === 'TIMED_OUT' || status === 'CLOSED') {
+            console.warn('ingredients realtime subscribe failed', status, err);
+            void refreshInventory();
+            if (!cancelled) {
+              void supabase.removeChannel(channel);
+              retryTimer = setTimeout(connect, 3000);
+            }
+          }
+        });
+    }
+    connect();
+    return () => {
+      cancelled = true;
+      if (retryTimer) clearTimeout(retryTimer);
+      void supabase.removeChannel(channel);
+    };
   }, [restaurant.id, refreshInventory]);
 
   // order_items/waiter_calls carry no restaurant_id column of their own (only
@@ -222,12 +247,39 @@ function ApprovedDashboard({
   // query, confirmed while researching Stage 5's kitchen screen — so this is
   // the correct mechanism here, not a stand-in for a missing filter.
   useEffect(() => {
-    const channel = supabase
-      .channel(`kitchen-${restaurant.id}`)
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'order_items' }, () => void refreshOrders())
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'waiter_calls' }, () => void refreshWaiterCalls())
-      .subscribe();
-    return () => void supabase.removeChannel(channel);
+    // Reconnect-on-close (2026-12-12, explicit user request, app-wide
+    // sweep) — a bare .subscribe() with no status callback left a dropped
+    // socket (CLOSED/CHANNEL_ERROR/TIMED_OUT) silently dead, same class of
+    // bug as mobile's own useAccountItems.ts fix.
+    let cancelled = false;
+    let retryTimer: ReturnType<typeof setTimeout> | null = null;
+    let channel: ReturnType<typeof supabase.channel>;
+    function connect() {
+      channel = supabase
+        .channel(`kitchen-${restaurant.id}-${Math.random().toString(36).slice(2)}`)
+        .on('postgres_changes', { event: '*', schema: 'public', table: 'order_items' }, () => void refreshOrders())
+        .on('postgres_changes', { event: '*', schema: 'public', table: 'waiter_calls' }, () => void refreshWaiterCalls())
+        .subscribe((status, err) => {
+          if (status === 'SUBSCRIBED') {
+            void refreshOrders();
+            void refreshWaiterCalls();
+          } else if (status === 'CHANNEL_ERROR' || status === 'TIMED_OUT' || status === 'CLOSED') {
+            console.warn('kitchen realtime subscribe failed', status, err);
+            void refreshOrders();
+            void refreshWaiterCalls();
+            if (!cancelled) {
+              void supabase.removeChannel(channel);
+              retryTimer = setTimeout(connect, 3000);
+            }
+          }
+        });
+    }
+    connect();
+    return () => {
+      cancelled = true;
+      if (retryTimer) clearTimeout(retryTimer);
+      void supabase.removeChannel(channel);
+    };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [restaurant.id, refreshOrders, refreshWaiterCalls]);
 

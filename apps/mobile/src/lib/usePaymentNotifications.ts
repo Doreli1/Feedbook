@@ -3,6 +3,10 @@ import { supabase } from './supabase';
 
 export interface PaymentNotification {
   id: string;
+  // Widened 2026-12-09 (explicit user request) — HeaderMailIcon needs this
+  // to render a real "write a review" link after a payment_completed row's
+  // own body, not just show its text.
+  type: string;
   title: string;
   body: string;
   sentAt: string;
@@ -11,6 +15,7 @@ export interface PaymentNotification {
 
 interface RawRow {
   id: string;
+  type: string;
   title: string;
   body: string;
   sent_at: string;
@@ -61,7 +66,7 @@ export function usePaymentNotifications(userId: string | undefined, sessionId?: 
       setLoading(false);
       return;
     }
-    let query = supabase.from('notifications').select('id, title, body, sent_at, read_at').eq('user_id', userId);
+    let query = supabase.from('notifications').select('id, type, title, body, sent_at, read_at').eq('user_id', userId);
     query = sessionId
       ? query.or(
           `type.eq.payment_completed,and(type.eq.billing_link_cancelled,session_id.eq.${sessionId}),and(type.eq.item_share_resolved,session_id.eq.${sessionId})`,
@@ -72,6 +77,7 @@ export function usePaymentNotifications(userId: string | undefined, sessionId?: 
     setNotifications(
       (data ?? []).map((row) => ({
         id: row.id,
+        type: row.type,
         title: row.title,
         body: row.body,
         sentAt: row.sent_at,
@@ -93,11 +99,37 @@ export function usePaymentNotifications(userId: string | undefined, sessionId?: 
     // for the full "cannot add postgres_changes callbacks ... after
     // subscribe()" story (real crash found live 2026-11-09). This mail icon
     // renders on every post-auth screen, so it remounts constantly too.
-    const channel = supabase
-      .channel(`payment-notifications-${userId}-${Math.random().toString(36).slice(2)}`)
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'notifications', filter: `user_id=eq.${userId}` }, () => void refresh())
-      .subscribe();
-    return () => void supabase.removeChannel(channel);
+    //
+    // Reconnect-on-close (2026-12-12, explicit user request, app-wide
+    // sweep) — a bare .subscribe() with no status callback left a dropped
+    // socket (CLOSED/CHANNEL_ERROR/TIMED_OUT) silently dead, same class of
+    // bug as useAccountItems.ts's own fix (see that file's own comment).
+    let cancelled = false;
+    let retryTimer: ReturnType<typeof setTimeout> | null = null;
+    let channel: ReturnType<typeof supabase.channel>;
+    function connect() {
+      channel = supabase
+        .channel(`payment-notifications-${userId}-${Math.random().toString(36).slice(2)}`)
+        .on('postgres_changes', { event: '*', schema: 'public', table: 'notifications', filter: `user_id=eq.${userId}` }, () => void refresh())
+        .subscribe((status, err) => {
+          if (status === 'SUBSCRIBED') {
+            void refresh();
+          } else if (status === 'CHANNEL_ERROR' || status === 'TIMED_OUT' || status === 'CLOSED') {
+            console.warn('payment-notifications realtime subscribe failed', status, err);
+            void refresh();
+            if (!cancelled) {
+              void supabase.removeChannel(channel);
+              retryTimer = setTimeout(connect, 3000);
+            }
+          }
+        });
+    }
+    connect();
+    return () => {
+      cancelled = true;
+      if (retryTimer) clearTimeout(retryTimer);
+      void supabase.removeChannel(channel);
+    };
   }, [userId, refresh]);
 
   const markRead = useCallback(async (id: string) => {

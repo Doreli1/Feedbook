@@ -167,7 +167,14 @@ export function useItemShares(sessionId: string | null, participantId: string | 
         .subscribe((status, err) => {
           if (status === 'SUBSCRIBED') {
             void refresh();
-          } else if (status === 'CHANNEL_ERROR' || status === 'TIMED_OUT') {
+          } else if (status === 'CHANNEL_ERROR' || status === 'TIMED_OUT' || status === 'CLOSED') {
+            // CLOSED added 2026-12-12 (explicit user request, app-wide sweep)
+            // — a real, distinct status from supabase-js's own
+            // REALTIME_SUBSCRIBE_STATES, fired on an ordinary dropped socket
+            // (app backgrounded, brief network loss), never CHANNEL_ERROR/
+            // TIMED_OUT — see useAccountItems.ts's own identical fix for the
+            // full story. Also fires on this effect's own teardown below;
+            // harmless, since `cancelled` is already true by then.
             console.warn('item-shares realtime subscribe failed', status, err);
             void refresh();
             if (!cancelled) {

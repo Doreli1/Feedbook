@@ -130,15 +130,40 @@ export function useNotifications(userId: string | undefined, sessionId: string |
     // file's comment for the full "cannot add postgres_changes callbacks
     // ... after subscribe()" story): this bell renders on every post-auth
     // screen, so it remounts constantly.
-    const channel = supabase
-      .channel(`notifications-${userId}-${sessionId}-${Math.random().toString(36).slice(2)}`)
-      .on(
-        'postgres_changes',
-        { event: '*', schema: 'public', table: 'notifications', filter: `user_id=eq.${userId},session_id=eq.${sessionId}` },
-        () => void refresh(),
-      )
-      .subscribe();
-    return () => void supabase.removeChannel(channel);
+    // Reconnect-on-close (2026-12-12, explicit user request, app-wide
+    // sweep) — a bare .subscribe() with no status callback left a dropped
+    // socket (CLOSED/CHANNEL_ERROR/TIMED_OUT) silently dead, same class of
+    // bug as useAccountItems.ts's own fix (see that file's own comment).
+    let cancelled = false;
+    let retryTimer: ReturnType<typeof setTimeout> | null = null;
+    let channel: ReturnType<typeof supabase.channel>;
+    function connect() {
+      channel = supabase
+        .channel(`notifications-${userId}-${sessionId}-${Math.random().toString(36).slice(2)}`)
+        .on(
+          'postgres_changes',
+          { event: '*', schema: 'public', table: 'notifications', filter: `user_id=eq.${userId},session_id=eq.${sessionId}` },
+          () => void refresh(),
+        )
+        .subscribe((status, err) => {
+          if (status === 'SUBSCRIBED') {
+            void refresh();
+          } else if (status === 'CHANNEL_ERROR' || status === 'TIMED_OUT' || status === 'CLOSED') {
+            console.warn('notifications realtime subscribe failed', status, err);
+            void refresh();
+            if (!cancelled) {
+              void supabase.removeChannel(channel);
+              retryTimer = setTimeout(connect, 3000);
+            }
+          }
+        });
+    }
+    connect();
+    return () => {
+      cancelled = true;
+      if (retryTimer) clearTimeout(retryTimer);
+      void supabase.removeChannel(channel);
+    };
   }, [userId, sessionId, refresh]);
 
   const markRead = useCallback(async (id: string) => {

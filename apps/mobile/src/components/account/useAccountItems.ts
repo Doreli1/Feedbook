@@ -203,7 +203,19 @@ export function useAccountItems(sessionId: string | null) {
             // channel was down (including this device's own cancel, if it
             // raced the subscribe) is picked up the moment it's live again.
             void refresh();
-          } else if (status === 'CHANNEL_ERROR' || status === 'TIMED_OUT') {
+          } else if (status === 'CHANNEL_ERROR' || status === 'TIMED_OUT' || status === 'CLOSED') {
+            // Real gap found live (2026-12-12, explicit user report): a
+            // dropped socket (app backgrounded, brief network loss — the
+            // ordinary case during a real multi-device test, not an edge
+            // case) reports CLOSED here, a real, distinct status from
+            // supabase-js's own REALTIME_SUBSCRIBE_STATES — never
+            // CHANNEL_ERROR/TIMED_OUT. Only those two were ever handled, so
+            // a closed channel just sat dead: no refresh, no reconnect, the
+            // exact "a manager cancels the dish, the diner's own screen
+            // never updates until they manually refresh" symptom reported
+            // live. CLOSED also fires on this effect's own intentional
+            // teardown (removeChannel below) — harmless here, since
+            // `cancelled` is already true by then and skips the retry.
             console.warn('account-items realtime subscribe failed', status, err);
             void refresh();
             if (!cancelled) {

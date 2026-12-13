@@ -803,27 +803,58 @@ export function useAccounts(restaurantId: string | undefined) {
   // itself, no wiring needed in Dashboard.tsx.
   useEffect(() => {
     if (!restaurantId) return;
-    const channel = supabase
-      .channel(`accounts-${restaurantId}`)
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'order_items' }, () => void refresh())
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'order_item_cancellation_requests' }, () => void refresh())
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'table_sessions' }, () => void refresh())
-      // Item-sharing + payment sync (2026-12-10, real feature) — this
-      // screen used to only ever refresh on an order_items change, so a
-      // diner accepting a share, a payment completing, or a priced add-on
-      // getting added to an EXISTING item (order_item_modifiers — the same
-      // gap found live in mobile's own useAccountItems.ts realtime channel
-      // this same day) all sat stale here until the 15s poll below caught
-      // up. session_participants is included too — account_split_mode/
-      // billed_to_participant_id changes affect totalCost indirectly even
-      // though neither is displayed directly.
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'item_share_requests' }, () => void refresh())
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'item_share_invites' }, () => void refresh())
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'order_item_modifiers' }, () => void refresh())
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'payment_participant_shares' }, () => void refresh())
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'session_participants' }, () => void refresh())
-      .subscribe();
-    return () => void supabase.removeChannel(channel);
+    // Reconnect-on-close (2026-12-12, explicit user request, app-wide
+    // sweep) — a bare .subscribe() with no status callback left a dropped
+    // socket (CLOSED/CHANNEL_ERROR/TIMED_OUT — a tab backgrounded, brief
+    // network loss) silently dead until the next 15s poll tick, same class
+    // of bug as mobile's own useAccountItems.ts fix (that hook's own
+    // comment has the full story on why CLOSED specifically was never
+    // handled anywhere in this codebase before this sweep). Channel name
+    // gets a random suffix per connect() attempt — reusing the exact same
+    // stable name immediately after removeChannel risks supabase-js
+    // handing back the still-tearing-down instance and throwing on .on().
+    let cancelled = false;
+    let retryTimer: ReturnType<typeof setTimeout> | null = null;
+    let channel: ReturnType<typeof supabase.channel>;
+    function connect() {
+      channel = supabase
+        .channel(`accounts-${restaurantId}-${Math.random().toString(36).slice(2)}`)
+        .on('postgres_changes', { event: '*', schema: 'public', table: 'order_items' }, () => void refresh())
+        .on('postgres_changes', { event: '*', schema: 'public', table: 'order_item_cancellation_requests' }, () => void refresh())
+        .on('postgres_changes', { event: '*', schema: 'public', table: 'table_sessions' }, () => void refresh())
+        // Item-sharing + payment sync (2026-12-10, real feature) — this
+        // screen used to only ever refresh on an order_items change, so a
+        // diner accepting a share, a payment completing, or a priced add-on
+        // getting added to an EXISTING item (order_item_modifiers — the same
+        // gap found live in mobile's own useAccountItems.ts realtime channel
+        // this same day) all sat stale here until the 15s poll below caught
+        // up. session_participants is included too — account_split_mode/
+        // billed_to_participant_id changes affect totalCost indirectly even
+        // though neither is displayed directly.
+        .on('postgres_changes', { event: '*', schema: 'public', table: 'item_share_requests' }, () => void refresh())
+        .on('postgres_changes', { event: '*', schema: 'public', table: 'item_share_invites' }, () => void refresh())
+        .on('postgres_changes', { event: '*', schema: 'public', table: 'order_item_modifiers' }, () => void refresh())
+        .on('postgres_changes', { event: '*', schema: 'public', table: 'payment_participant_shares' }, () => void refresh())
+        .on('postgres_changes', { event: '*', schema: 'public', table: 'session_participants' }, () => void refresh())
+        .subscribe((status, err) => {
+          if (status === 'SUBSCRIBED') {
+            void refresh();
+          } else if (status === 'CHANNEL_ERROR' || status === 'TIMED_OUT' || status === 'CLOSED') {
+            console.warn('accounts realtime subscribe failed', status, err);
+            void refresh();
+            if (!cancelled) {
+              void supabase.removeChannel(channel);
+              retryTimer = setTimeout(connect, 3000);
+            }
+          }
+        });
+    }
+    connect();
+    return () => {
+      cancelled = true;
+      if (retryTimer) clearTimeout(retryTimer);
+      void supabase.removeChannel(channel);
+    };
   }, [restaurantId, refresh]);
 
   // Periodic re-check (2026-11-05, real gap found live) — same reasoning as
