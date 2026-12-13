@@ -137,6 +137,21 @@ Deno.serve(async (req) => {
       return errorResponse("INTERNAL_ERROR", "Failed to cancel the item", 500);
     }
 
+    // Real gap found live (2026-12-12, explicit user report): a manager's
+    // own DIRECT cancel — this branch, the one AccountsScreen.tsx actually
+    // calls for a manager, not the waiter-requests/manager-approves path —
+    // never called notify_order_item_cancelled at all, even though that
+    // call was already added to decide-order-item-cancellation-request's
+    // own approval branch on 2026-12-10. That earlier fix's own migration
+    // comment claimed "AccountsScreen.tsx has no direct unilateral cancel
+    // button," which is incorrect — this manager branch is exactly that
+    // button, confirmed directly against this file. Same fire-and-forget
+    // reasoning: the item is already cancelled either way.
+    const { error: notifyError } = await admin.rpc("notify_order_item_cancelled", { p_order_item_id: orderItemId });
+    if (notifyError) {
+      console.error("request-order-item-cancellation notify (manager) failed", notifyError);
+    }
+
     return jsonResponse({ status: "cancelled", request_id: request.id, amount }, 200);
   }
 
