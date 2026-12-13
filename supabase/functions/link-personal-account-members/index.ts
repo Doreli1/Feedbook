@@ -180,9 +180,10 @@ Deno.serve(async (req) => {
     // created an invalid two-level chain (the target's own existing
     // dependent stays billed to the target, who in turn becomes billed to
     // this caller) and never told that existing dependent anything at all.
-    // propose-personal-account-merge is the real flow for this direction
-    // too now — same ALREADY_LINKED code the client already handles by
-    // routing to the merge flow instead of a plain add.
+    // "No group merging, ever" (2026-12-13, explicit user request) — this is
+    // one of the two cases that must always be a hard block; the same
+    // ALREADY_LINKED code the client now surfaces as a plain blocking
+    // message instead of offering any merge pathway.
     const { data: targetsOwning } = await admin
       .from("session_participants")
       .select("id")

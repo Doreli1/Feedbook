@@ -127,6 +127,22 @@ Deno.serve(async (req) => {
       console.error("respond-to-personal-account-link: approve failed", approveError);
       return errorResponse("INTERNAL_ERROR", "Failed to approve the request", 500);
     }
+
+    // Real bug found live (2026-12-13, explicit user report) — joining this
+    // even-split group can make an already-resolved item-share between
+    // members of the group fully redundant (every accepted party to it now
+    // inside the same split). See void_item_shares_contained_in_group's own
+    // comment for the full story; best-effort, same "the real action above
+    // already succeeded" precedent as this function's own notification
+    // inserts.
+    const { error: voidError } = await admin.rpc("void_item_shares_contained_in_group", {
+      p_session_id: sessionId,
+      p_any_group_participant_id: caller.pending_billing_request_from,
+    });
+    if (voidError) {
+      console.error("respond-to-personal-account-link: void-contained-shares failed", voidError);
+    }
+
     return jsonResponse({ status: "approved", billed_to_participant_id: caller.pending_billing_request_from }, 200);
   }
 

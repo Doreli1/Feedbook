@@ -207,3 +207,35 @@ export function hasUnresolvedItemShare(participantIds: string[], requests: ItemS
     return request.invites.some((invite) => idSet.has(invite.inviteeParticipantId) && invite.status === 'accepted');
   });
 }
+
+// Real feature (2026-12-13, explicit user request): a client-side PREVIEW
+// of void_item_shares_contained_in_group (PL/pgSQL,
+// 20261213140000_item_share_void_on_merge_containment.sql) — same exact
+// containment rule (a resolved request with >=1 real acceptance, where the
+// orderer AND every accepted invitee all end up inside the SAME candidate
+// group), computed here purely so bill-summary.tsx can warn the owner
+// BEFORE they confirm a friend-picker selection that would make the server
+// auto-cancel an already-accepted share, instead of them only finding out
+// afterward via the notification that function sends. Preview-only, same
+// "server never trusts this" convention as the rest of this file — the
+// real decision still happens server-side once the add is actually
+// approved. candidateGroupParticipantIds is the FULL resulting group (the
+// owner's own id plus every friend about to be selected), not just who's
+// being newly added — shrinking a group can never newly satisfy
+// containment, so passing the full set either way is always safe.
+export function findSharesVoidedByContainment(candidateGroupParticipantIds: string[], requests: ItemShareRequest[], items: AccountItem[]): string[] {
+  const groupSet = new Set(candidateGroupParticipantIds);
+  const dishNames: string[] = [];
+  for (const request of requests) {
+    if (request.status !== 'resolved') continue;
+    if (!groupSet.has(request.ordererParticipantId)) continue;
+    const acceptedInvites = request.invites.filter((invite) => invite.status === 'accepted');
+    if (acceptedInvites.length === 0) continue;
+    if (!acceptedInvites.every((invite) => groupSet.has(invite.inviteeParticipantId))) continue;
+    for (const orderItemId of request.orderItemIds) {
+      const item = items.find((candidate) => candidate.id === orderItemId);
+      if (item) dishNames.push(item.dishName);
+    }
+  }
+  return Array.from(new Set(dishNames));
+}

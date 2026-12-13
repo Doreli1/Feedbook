@@ -1449,74 +1449,6 @@ export type Database = {
           },
         ]
       }
-      personal_account_merge_requests: {
-        Row: {
-          created_at: string
-          id: string
-          initiator_participant_id: string
-          owner_participant_id: string
-          owner_status: string
-          responded_at: string | null
-          session_id: string
-          status: string
-          target_participant_id: string
-          target_status: string
-        }
-        Insert: {
-          created_at?: string
-          id?: string
-          initiator_participant_id: string
-          owner_participant_id: string
-          owner_status?: string
-          responded_at?: string | null
-          session_id: string
-          status?: string
-          target_participant_id: string
-          target_status?: string
-        }
-        Update: {
-          created_at?: string
-          id?: string
-          initiator_participant_id?: string
-          owner_participant_id?: string
-          owner_status?: string
-          responded_at?: string | null
-          session_id?: string
-          status?: string
-          target_participant_id?: string
-          target_status?: string
-        }
-        Relationships: [
-          {
-            foreignKeyName: "personal_account_merge_requests_initiator_participant_id_fkey"
-            columns: ["initiator_participant_id"]
-            isOneToOne: false
-            referencedRelation: "session_participants"
-            referencedColumns: ["id"]
-          },
-          {
-            foreignKeyName: "personal_account_merge_requests_owner_participant_id_fkey"
-            columns: ["owner_participant_id"]
-            isOneToOne: false
-            referencedRelation: "session_participants"
-            referencedColumns: ["id"]
-          },
-          {
-            foreignKeyName: "personal_account_merge_requests_session_id_fkey"
-            columns: ["session_id"]
-            isOneToOne: false
-            referencedRelation: "table_sessions"
-            referencedColumns: ["id"]
-          },
-          {
-            foreignKeyName: "personal_account_merge_requests_target_participant_id_fkey"
-            columns: ["target_participant_id"]
-            isOneToOne: false
-            referencedRelation: "session_participants"
-            referencedColumns: ["id"]
-          },
-        ]
-      }
       purchase_orders: {
         Row: {
           created_at: string
@@ -2168,10 +2100,6 @@ export type Database = {
       current_manager_restaurant_ids: { Args: never; Returns: string[] }
       current_participant_ids: { Args: never; Returns: string[] }
       current_participant_session_ids: { Args: never; Returns: string[] }
-      current_personal_account_merge_request_ids: {
-        Args: never
-        Returns: string[]
-      }
       current_staff_restaurant_ids: { Args: never; Returns: string[] }
       current_waiter_restaurant_ids: { Args: never; Returns: string[] }
       deduct_inventory_for_order: {
@@ -2183,10 +2111,6 @@ export type Database = {
       }
       expire_stale_billing_requests: { Args: never; Returns: undefined }
       expire_stale_item_share_requests: { Args: never; Returns: undefined }
-      expire_stale_personal_account_merge_requests: {
-        Args: never
-        Returns: undefined
-      }
       get_dish_critical_stock_status: {
         Args: { p_restaurant_id: string }
         Returns: {

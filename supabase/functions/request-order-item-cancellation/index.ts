@@ -146,8 +146,11 @@ Deno.serve(async (req) => {
     // comment claimed "AccountsScreen.tsx has no direct unilateral cancel
     // button," which is incorrect — this manager branch is exactly that
     // button, confirmed directly against this file. Same fire-and-forget
-    // reasoning: the item is already cancelled either way.
-    const { error: notifyError } = await admin.rpc("notify_order_item_cancelled", { p_order_item_id: orderItemId });
+    // reasoning: the item is already cancelled either way. p_cancelled_by_staff:
+    // true — this branch is always a manager's own direct cancel, never the
+    // diner acting on their own item (2026-12-13, explicit user report asking
+    // the notification to say who cancelled it).
+    const { error: notifyError } = await admin.rpc("notify_order_item_cancelled", { p_order_item_id: orderItemId, p_cancelled_by_staff: true });
     if (notifyError) {
       console.error("request-order-item-cancellation notify (manager) failed", notifyError);
     }

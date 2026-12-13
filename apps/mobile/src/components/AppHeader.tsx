@@ -432,10 +432,13 @@ export function HeaderMailIcon() {
   const { session } = useSession();
   const { reminder, loading: reminderLoading } = useOpenSessionReminder(session?.user.id);
   const currentSessionId = useTableSessionStore((s) => s.sessionId);
-  const { notifications: paymentNotifications, unreadCount: paymentUnreadCount, markRead: markPaymentRead, loading: paymentLoading } = usePaymentNotifications(
-    session?.user.id,
-    currentSessionId,
-  );
+  const {
+    notifications: paymentNotifications,
+    unreadCount: paymentUnreadCount,
+    markRead: markPaymentRead,
+    markAllRead: markAllPaymentRead,
+    loading: paymentLoading,
+  } = usePaymentNotifications(session?.user.id, currentSessionId);
   const loading = reminderLoading || paymentLoading;
   const setTableSession = useTableSessionStore((s) => s.setTableSession);
   const [open, setOpen] = useState(false);
@@ -522,9 +525,27 @@ export function HeaderMailIcon() {
                   app — see i18n.tsx's physicalReadingStart comment. The
                   empty-state Text also moved from centered to right-aligned,
                   per explicit request (title and content both). */}
-              <Text className="border-b px-4 py-3 text-sm font-bold text-[#1B2430]" style={{ borderColor: colors.border, textAlign: physicalReadingStart(isRTL) }}>
-                {t('mailTitle')}
-              </Text>
+              {/* "סמן הכל כנקרא" (2026-12-13, explicit user request) — only
+                  worth showing once there's actually something unread to
+                  clear; scoped to paymentUnreadCount (the stored
+                  notifications markAllPaymentRead can actually touch), not
+                  mailUnreadCount, which also counts the open-session
+                  reminder — that's not a row this action can mark read. */}
+              <View
+                className="border-b px-4 py-3"
+                style={{ borderColor: colors.border, flexDirection: visualRowDirection(isRTL), alignItems: 'center', justifyContent: 'space-between' }}
+              >
+                <Text className="text-sm font-bold text-[#1B2430]" style={{ textAlign: physicalReadingStart(isRTL) }}>
+                  {t('mailTitle')}
+                </Text>
+                {paymentUnreadCount > 0 && (
+                  <Pressable onPress={() => void markAllPaymentRead()} hitSlop={8}>
+                    <Text className="text-xs font-semibold" style={{ color: colors.skyLink }}>
+                      {t('markAllAsRead')}
+                    </Text>
+                  </Pressable>
+                )}
+              </View>
               {loading ? (
                 <View className="items-center py-8">
                   <ActivityIndicator color={colors.royalBlue} />
@@ -600,7 +621,11 @@ export function HeaderMailIcon() {
                             </Text>
                           </Pressable>
                         )}
-                        <Text className="mt-1 text-[10px] text-[#9CA3AF]" style={{ textAlign: physicalReadingStart(isRTL) }}>
+                        {/* Physical left, not reading-start (2026-12-13,
+                            explicit user request) — a message's date reads
+                            as metadata, not body copy, so it sits on the
+                            opposite side from the title/body above it. */}
+                        <Text className="mt-1 text-[10px] text-[#9CA3AF]" style={{ textAlign: physicalReadingEnd(isRTL) }}>
                           {new Date(n.sentAt).toLocaleDateString()}
                         </Text>
                       </View>
@@ -629,7 +654,7 @@ export function HeaderBellIcon({ onNavigate }: { onNavigate?: (target: { orderId
   const { t, isRTL } = useI18n();
   const { session } = useSession();
   const currentSessionId = useTableSessionStore((s) => s.sessionId);
-  const { loading, notifications, unreadCount, markRead } = useNotifications(session?.user.id, currentSessionId);
+  const { loading, notifications, unreadCount, markRead, markAllRead } = useNotifications(session?.user.id, currentSessionId);
   const [open, setOpen] = useState(false);
   // Measured anchor (2026-10-28) — same approach as HeaderMailIcon's own.
   const [anchor, setAnchor] = useState<{ top: number; left?: number; right?: number }>({ top: 96, right: 16 });
@@ -670,9 +695,23 @@ export function HeaderBellIcon({ onNavigate }: { onNavigate?: (target: { orderId
             <Pressable onPress={(e) => e.stopPropagation()}>
               {/* Real bug (2026-10-28): same textAlign fix as HeaderMailIcon's
                   own panel above — see that fix's comment. */}
-              <Text className="border-b px-4 py-3 text-sm font-bold text-[#1B2430]" style={{ borderColor: colors.border, textAlign: physicalReadingStart(isRTL) }}>
-                {t('notificationsTitle')}
-              </Text>
+              {/* "סמן הכל כנקרא" (2026-12-13, explicit user request) — same
+                  pattern as HeaderMailIcon's own panel above. */}
+              <View
+                className="border-b px-4 py-3"
+                style={{ borderColor: colors.border, flexDirection: visualRowDirection(isRTL), alignItems: 'center', justifyContent: 'space-between' }}
+              >
+                <Text className="text-sm font-bold text-[#1B2430]" style={{ textAlign: physicalReadingStart(isRTL) }}>
+                  {t('notificationsTitle')}
+                </Text>
+                {unreadCount > 0 && (
+                  <Pressable onPress={() => void markAllRead()} hitSlop={8}>
+                    <Text className="text-xs font-semibold" style={{ color: colors.skyLink }}>
+                      {t('markAllAsRead')}
+                    </Text>
+                  </Pressable>
+                )}
+              </View>
               {loading ? (
                 <View className="items-center py-8">
                   <ActivityIndicator color={colors.royalBlue} />
@@ -712,7 +751,11 @@ export function HeaderBellIcon({ onNavigate }: { onNavigate?: (target: { orderId
                           <Text className="mt-0.5 text-xs text-[#6E6A61]" style={{ textAlign: physicalReadingStart(isRTL) }}>
                             {n.body}
                           </Text>
-                          <Text className="mt-1 text-[10px] text-[#9CA3AF]" style={{ textAlign: physicalReadingStart(isRTL) }}>
+                          {/* Physical left, not reading-start (2026-12-13,
+                              explicit user request, same as the mail icon's
+                              own date line above) — metadata sits opposite
+                              the title/body text. */}
+                          <Text className="mt-1 text-[10px] text-[#9CA3AF]" style={{ textAlign: physicalReadingEnd(isRTL) }}>
                             {new Date(n.sentAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
                           </Text>
                         </View>

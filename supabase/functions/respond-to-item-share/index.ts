@@ -622,6 +622,25 @@ Deno.serve(async (req) => {
     shareRequestStatus = "resolved";
   }
 
+  // Real bug found live (2026-12-13, explicit user report) — the reverse
+  // order of the exact same scenario void_item_shares_contained_in_group was
+  // built for (that one covers a merge/link happening AFTER a share already
+  // resolved): an accept can be what makes a request's own containment
+  // complete when the group already existed first. Accept-only (a
+  // decline/cancel never adds anyone to the accepted set, so it can never
+  // newly satisfy the containment check) and only once this request is
+  // itself fully resolved (a still-pending sibling invite means the
+  // accepted set isn't final yet).
+  if (action === "accept" && shareRequestStatus === "resolved") {
+    const { error: voidError } = await admin.rpc("void_item_shares_contained_in_group", {
+      p_session_id: sessionId,
+      p_any_group_participant_id: request.orderer_participant_id,
+    });
+    if (voidError) {
+      console.error("respond-to-item-share: void-contained-shares failed", voidError);
+    }
+  }
+
   // Best-effort — the response itself already succeeded above; a failure to
   // notify the orderer is logged, not surfaced. Decline/cancel only
   // (2026-12-06, explicit user request — accept dropped): an accept is

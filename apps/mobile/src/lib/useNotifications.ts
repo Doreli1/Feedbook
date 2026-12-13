@@ -92,6 +92,11 @@ export function useNotifications(userId: string | undefined, sessionId: string |
       // billing_link_cancelled, not a bare bell item either.
       .neq('type', 'item_share_requested')
       .neq('type', 'item_share_resolved')
+      // Real request (2026-12-13): a dish-cancellation notice is a
+      // current-visit-only receipt, same shape as billing_link_cancelled/
+      // item_share_resolved above — the mail icon is where it belongs
+      // (usePaymentNotifications.ts), not this bell.
+      .neq('type', 'order_item_cancelled')
       .order('sent_at', { ascending: false })
       .limit(50)
       .returns<RawRow[]>();
@@ -172,7 +177,19 @@ export function useNotifications(userId: string | undefined, sessionId: string |
     await supabase.from('notifications').update({ read_at: readAt }).eq('id', id);
   }, []);
 
+  // "סמן הכל כנקרא" (2026-12-13, explicit user request) — same bulk
+  // pattern as usePaymentNotifications.ts's own markAllRead: scoped to the
+  // ids already loaded into this hook's state, so it can't touch a row
+  // outside this bell's own session/type filters above.
+  const markAllRead = useCallback(async () => {
+    const unreadIds = notifications.filter((n) => n.readAt === null).map((n) => n.id);
+    if (unreadIds.length === 0) return;
+    const readAt = new Date().toISOString();
+    setNotifications((prev) => prev.map((n) => (n.readAt === null ? { ...n, readAt } : n)));
+    await supabase.from('notifications').update({ read_at: readAt }).in('id', unreadIds);
+  }, [notifications]);
+
   const unreadCount = notifications.filter((n) => n.readAt === null).length;
 
-  return { loading, notifications, unreadCount, markRead };
+  return { loading, notifications, unreadCount, markRead, markAllRead };
 }

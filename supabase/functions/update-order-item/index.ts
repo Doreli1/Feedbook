@@ -188,6 +188,9 @@ Deno.serve(async (req) => {
     // Fire-and-forget: notification fan-out is not part of the cancellation
     // contract with the caller — the item is already cancelled either way,
     // so a notification-insert hiccup must never turn into a 500 here.
+    // p_cancelled_by_staff left at its false default — this is the
+    // diner-initiated self-service edit/cancel path, not a staff action
+    // (2026-12-13).
     const { error: notifyError } = await admin.rpc("notify_order_item_cancelled", { p_order_item_id: orderItemId });
     if (notifyError) {
       console.error("notify_order_item_cancelled failed", notifyError);

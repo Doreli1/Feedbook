@@ -17,7 +17,13 @@ import { useItemShares, type ItemShareRequest } from '../src/components/account/
 import { extractFunctionErrorCode } from '../src/lib/functionError';
 import { goBackOrHome } from '../src/lib/goBackOrHome';
 import { useI18n, visualRowDirection, physicalReadingStart } from '../src/lib/i18n';
-import { computeEffectiveAmountComponents, computeItemShareLines, hasUnresolvedItemShare, type ItemShareLine } from '../src/lib/itemShareMath';
+import {
+  computeEffectiveAmountComponents,
+  computeItemShareLines,
+  findSharesVoidedByContainment,
+  hasUnresolvedItemShare,
+  type ItemShareLine,
+} from '../src/lib/itemShareMath';
 import { formatPrice } from '../src/lib/formatPrice';
 import { supabase } from '../src/lib/supabase';
 import { useTableSessionStore } from '../src/lib/tableSessionStore';
@@ -312,15 +318,15 @@ export function BillSummaryModal({
         p.billedToParticipantId === participantId ||
         p.pendingBillingRequestFrom === participantId),
   );
-  // "Joining someone already linked to a personal account" (2026-12-08,
-  // explicit user request) — the picker used to hide these candidates
-  // entirely (eligibleFriends' own filter above excludes them on purpose,
-  // unchanged). Shown here instead, in their own section of the same
-  // picker, each with a note naming who they're already linked to and a
-  // dedicated tap target that proposes a merge request rather than a
-  // plain checkbox — see mergeTarget's own state below. Covers both
-  // directions now (see ownersWithDependents above): a dependent of
-  // someone else, or an owner who already has a dependent of their own.
+  // "Already linked elsewhere" (2026-12-08) — the picker used to hide these
+  // candidates entirely (eligibleFriends' own filter above excludes them on
+  // purpose, unchanged). Shown here instead, in their own informational
+  // section of the same picker, each with a note naming who they're
+  // already linked to. Tapping one shows why it's blocked (see
+  // handleAlreadyLinkedTap below) — no merge offer, per the 2026-12-13
+  // "no group merging, ever" rule. Covers both directions (see
+  // ownersWithDependents above): a dependent of someone else, or an owner
+  // who already has a dependent of their own.
   const alreadyLinkedElsewhereFriends = participants.filter(
     (p) =>
       p.participantId !== participantId &&
@@ -331,45 +337,39 @@ export function BillSummaryModal({
   const [selectedFriendIds, setSelectedFriendIds] = useState<Set<string>>(new Set());
   const [linkingFriends, setLinkingFriends] = useState(false);
   const [linkFriendsErrorMessage, setLinkFriendsErrorMessage] = useState<string | null>(null);
+  // "Warn before an item-share gets auto-voided" (2026-12-13, explicit user
+  // request) — non-null (even an empty-seeming array never actually gets
+  // stored here, see handleConfirmFriendPicker's own early-return) holds
+  // the dish name(s) findSharesVoidedByContainment found, shown in the
+  // ConfirmModal below. null means that warning isn't up right now.
+  const [containedShareWarningDishNames, setContainedShareWarningDishNames] = useState<string[] | null>(null);
   // "!" info button next to the heading above the carousel (2026-11-15,
   // explicit request) — same pattern as AccountScreen.tsx's own infoOpen.
   const [addFriendInfoOpen, setAddFriendInfoOpen] = useState(false);
 
-  // "Joining someone already linked to a personal account" (2026-12-08,
-  // explicit user request) — mergeTarget holds the candidate while the
-  // warning dialog ("X is already linked to Y, continue?") is up;
-  // confirming calls propose-personal-account-merge for just that one
-  // candidate (never a batch, unlike submitAccountMembership above — this
-  // is always exactly one target, see that Edge Function's own comment).
-  const [mergeTarget, setMergeTarget] = useState<SessionParticipant | null>(null);
-  const [mergeProposing, setMergeProposing] = useState(false);
-  // Narrow-topology rejection (ALREADY_LINKED_UNMERGEABLE — the owner has
-  // another dependent besides the target, or this diner already has a
-  // group of their own) gets its own explanatory blocking message with a
-  // "הבנתי" button, distinct from a plain failure.
-  const [mergeUnmergeableMessage, setMergeUnmergeableMessage] = useState<string | null>(null);
-  const [mergeErrorMessage, setMergeErrorMessage] = useState<string | null>(null);
-  const [mergeRequestSentFor, setMergeRequestSentFor] = useState<string | null>(null);
+  // "No group merging, ever" (2026-12-13, explicit user request — replaces
+  // the earlier 2026-12-08 "propose a merge" flow entirely) — tapping an
+  // already-linked-elsewhere candidate below now shows a hard blocking
+  // message instead of offering a merge. mergeBlockedMessage holds that
+  // message's text; null means it isn't up.
+  const [mergeBlockedMessage, setMergeBlockedMessage] = useState<string | null>(null);
 
-  async function handleProposeMerge() {
-    if (!sessionId || !mergeTarget || mergeProposing) return;
-    const targetName = mergeTarget.displayName;
-    setMergeProposing(true);
-    const { error } = await supabase.functions.invoke('propose-personal-account-merge', {
-      body: { session_id: sessionId, target_participant_id: mergeTarget.participantId },
-    });
-    setMergeProposing(false);
-    setMergeTarget(null);
-    if (error) {
-      const code = await extractFunctionErrorCode(error);
-      if (code === 'ALREADY_LINKED_UNMERGEABLE') {
-        setMergeUnmergeableMessage(t('mergeUnmergeableMessage'));
-      } else {
-        setMergeErrorMessage(t('mergeProposeFailedMessage'));
-      }
-      return;
+  // Two distinct phrasings, same as the inline label just above each
+  // candidate already distinguishes: a plain dependent of someone else
+  // (only that owner may add further members to their group — this diner
+  // has to leave it first to join another) vs. a candidate who is itself
+  // an owner of its own group (two existing groups never combine directly
+  // — the group must split, every member back to their own personal
+  // account, before any of them can be added elsewhere one at a time).
+  function handleAlreadyLinkedTap(friend: SessionParticipant) {
+    if (ownersWithDependents.has(friend.participantId)) {
+      const managesVerb = friend.gender === 'male' ? 'מנהל' : friend.gender === 'female' ? 'מנהלת' : 'מנהל/ת';
+      setMergeBlockedMessage(t('addMemberBlockedMessageOwner').replace('{name}', friend.displayName).replace('{managesVerb}', managesVerb));
+    } else {
+      const linkedVerb = friend.gender === 'male' ? 'מקושר' : friend.gender === 'female' ? 'מקושרת' : 'מקושר/ת';
+      const ownerName = participants.find((p) => p.participantId === friend.billedToParticipantId)?.displayName ?? '';
+      setMergeBlockedMessage(t('addMemberBlockedMessageDependent').replace('{name}', friend.displayName).replace('{linkedVerb}', linkedVerb).replace('{ownerName}', ownerName));
     }
-    setMergeRequestSentFor(targetName);
   }
 
   function openFriendPicker() {
@@ -422,6 +422,29 @@ export function BillSummaryModal({
       setFriendPickerOpen(false);
       return;
     }
+    // Real feature (2026-12-13, explicit user request): warn BEFORE
+    // committing to this selection if it would make an already-accepted
+    // item-share fully redundant — see findSharesVoidedByContainment's own
+    // comment.
+    //
+    // Real bug found live (2026-12-13, same day, visual follow-up): the
+    // friend picker itself used to stay open UNDERNEATH this warning (a
+    // modal-on-modal look the user explicitly flagged as not reading well)
+    // — closed here now instead, selectedFriendIds left untouched so
+    // "חזרה" below can reopen the SAME picker with the same selection
+    // still checked, rather than losing it.
+    const voidedDishNames = findSharesVoidedByContainment([participantId ?? '', ...Array.from(selectedFriendIds)], itemShareRequests, items);
+    if (voidedDishNames.length > 0) {
+      setFriendPickerOpen(false);
+      setContainedShareWarningDishNames(voidedDishNames);
+      return;
+    }
+    await submitAccountMembership(Array.from(selectedFriendIds));
+    setFriendPickerOpen(false);
+  }
+
+  async function handleConfirmDespiteContainedShare() {
+    setContainedShareWarningDishNames(null);
     await submitAccountMembership(Array.from(selectedFriendIds));
     setFriendPickerOpen(false);
   }
@@ -1285,11 +1308,36 @@ export function BillSummaryModal({
               shown separately or folded ("contained") into myOwnLineAmount
               — same condition either way: myItemShareLines.length, checked
               before either filter narrows it. A solo diner with zero shares
-              now goes straight from the card title to the one real total. */}
-          {myItemShareLines.length > 0 && (
+              now goes straight from the card title to the one real total.
+              Real bug found live (2026-12-13, same day, follow-up report):
+              that condition alone also hid this row for a diner WHO DOES
+              have a combined billing group once their only share(s) with
+              that group got void_item_shares_contained_in_group's own
+              auto-cancel treatment (every share now fully contained in an
+              even-split group, so myItemShareLines genuinely goes to zero)
+              — the per-member breakdown right below (otherGroupMembers)
+              still rendered unconditionally, so every member's OWN summary
+              showed everyone else's amount but never their own first row.
+              `|| hasGroup` restores it whenever a group exists regardless
+              of whether any share remains to explain — myOwnLineAmount
+              already collapses to plain poolable with zero contained share
+              lines, so this is still always the diner's own real total. */}
+          {(myItemShareLines.length > 0 || hasGroup) && (
             <View className="items-center justify-between py-3.5" style={{ flexDirection: rowDirection }}>
               <Text className="text-base" style={{ color: colors.ink }}>
-                {t('billSummaryMyOwnOrderLabel')}
+                {/* Real fix (2026-12-13, explicit user report, same-day
+                    follow-up): billSummaryMyOwnOrderLabel ("הסכום שלא
+                    שותף") was worded specifically to contrast with an
+                    item-share breakdown sitting right below it — wrong the
+                    moment `|| hasGroup` above started rendering this row
+                    with NO share involved at all (just friends added to a
+                    personal account, nothing shared). Picks the
+                    share-aware wording only when there's an actual share
+                    to contrast against; otherwise the plain "your amount"
+                    label, same "{name}'s amount" convention
+                    billSummaryMemberOrderLabel already uses for everyone
+                    else in this same list. */}
+                {t(myItemShareLines.length > 0 ? 'billSummaryMyOwnOrderLabel' : 'billSummaryMyOwnAmountLabel')}
               </Text>
               <Text className="text-base font-semibold" style={{ color: colors.ink }}>
                 {/* 2026-12-08: shows the poolable portion PLUS any item-share
@@ -2141,18 +2189,18 @@ export function BillSummaryModal({
                 </ScrollView>
               </>
             )}
-            {/* "Joining someone already linked to a personal account"
-                (2026-12-08, explicit user request) — a dedicated section,
-                not checkboxes: tapping one of these opens the warning
-                dialog below (mergeTarget) instead of joining a batch
-                selection, since this is always a single-target action
-                with its own approval flow, never a plain add. */}
+            {/* "Already linked elsewhere" (2026-12-08; blocking behavior
+                replaced 2026-12-13, explicit user request — see
+                mergeBlockedMessage's own comment) — a dedicated,
+                informational section, not checkboxes: tapping one of these
+                shows why it can't be added, it never joins a batch
+                selection or offers a merge. */}
             {alreadyLinkedElsewhereFriends.length > 0 && (
               <View className="mt-3 border-t pt-3" style={{ borderColor: colors.border }}>
                 {alreadyLinkedElsewhereFriends.map((friend) => (
                   <Pressable
                     key={friend.participantId}
-                    onPress={() => setMergeTarget(friend)}
+                    onPress={() => handleAlreadyLinkedTap(friend)}
                     className="items-center gap-3 py-2.5"
                     style={{ flexDirection: rowDirection }}
                   >
@@ -2213,52 +2261,37 @@ export function BillSummaryModal({
         onDismiss={() => setLinkFriendsErrorMessage(null)}
       />
 
-      {/* "Joining someone already linked to a personal account"
-          (2026-12-08, explicit user request) — the warning dialog itself:
-          "X is already linked to Y, continue?". Reuses ConfirmModal, same
-          component every other confirm/cancel choice in this app already
-          goes through. */}
+      {/* "Warn before an item-share gets auto-voided" (2026-12-13, explicit
+          user request) — same ConfirmModal/"חזרה"+"המשך" shape as the merge
+          warning above, surfaced BEFORE the owner commits to this friend
+          selection instead of only via the notification
+          void_item_shares_contained_in_group sends once the add is actually
+          approved server-side. */}
       <ConfirmModal
-        visible={mergeTarget !== null}
-        title={t('mergeWarningTitle')}
-        message={
-          mergeTarget
-            ? ownersWithDependents.has(mergeTarget.participantId)
-              ? t('mergeWarningMessageOwner')
-                  .replace('{name}', mergeTarget.displayName)
-                  .replace('{managesVerb}', mergeTarget.gender === 'male' ? 'מנהל' : mergeTarget.gender === 'female' ? 'מנהלת' : 'מנהל/ת')
-                  .replace('{otherName}', ownersWithDependents.get(mergeTarget.participantId)?.displayName ?? '')
-              : t('mergeWarningMessage')
-                  .replace('{name}', mergeTarget.displayName)
-                  .replace('{linkedVerb}', mergeTarget.gender === 'male' ? 'מקושר' : mergeTarget.gender === 'female' ? 'מקושרת' : 'מקושר/ת')
-                  .replace('{ownerName}', participants.find((p) => p.participantId === mergeTarget.billedToParticipantId)?.displayName ?? '')
-            : ''
-        }
+        visible={containedShareWarningDishNames !== null}
+        title={t('itemShareWillBeVoidedTitle')}
+        message={containedShareWarningDishNames ? t('itemShareWillBeVoidedMessage').replace('{dishes}', containedShareWarningDishNames.join(', ')) : ''}
         cancelLabel={t('back')}
         confirmLabel={t('continueLabel')}
-        onCancel={() => setMergeTarget(null)}
-        onConfirm={() => void handleProposeMerge()}
+        onCancel={() => {
+          // Reopens the SAME friend picker, selection still intact
+          // (handleConfirmFriendPicker's own closing of it left
+          // selectedFriendIds untouched) — "חזרה" means "let me reconsider
+          // this selection", not "cancel everything and start over".
+          setContainedShareWarningDishNames(null);
+          setFriendPickerOpen(true);
+        }}
+        onConfirm={() => void handleConfirmDespiteContainedShare()}
       />
+      {/* "No group merging, ever" (2026-12-13, explicit user request) — the
+          single blocking message handleAlreadyLinkedTap sets, replacing
+          the earlier propose-a-merge dialog and its three outcome modals. */}
       <ErrorModal
-        visible={mergeUnmergeableMessage !== null}
-        title={t('mergeUnmergeableTitle')}
-        message={mergeUnmergeableMessage ?? ''}
+        visible={mergeBlockedMessage !== null}
+        title={t('addMemberBlockedTitle')}
+        message={mergeBlockedMessage ?? ''}
         dismissLabel={t('gotIt')}
-        onDismiss={() => setMergeUnmergeableMessage(null)}
-      />
-      <ErrorModal
-        visible={mergeErrorMessage !== null}
-        title={t('mergeProposeFailedTitle')}
-        message={mergeErrorMessage ?? ''}
-        dismissLabel={t('gotIt')}
-        onDismiss={() => setMergeErrorMessage(null)}
-      />
-      <ErrorModal
-        visible={mergeRequestSentFor !== null}
-        title={t('mergeRequestSentTitle')}
-        message={mergeRequestSentFor ? t('mergeRequestSentMessage').replace('{name}', mergeRequestSentFor) : ''}
-        dismissLabel={t('gotIt')}
-        onDismiss={() => setMergeRequestSentFor(null)}
+        onDismiss={() => setMergeBlockedMessage(null)}
       />
 
       {/* "!" explanation for the add-members feature (2026-11-15, explicit

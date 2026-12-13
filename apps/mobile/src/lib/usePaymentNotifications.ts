@@ -56,6 +56,12 @@ interface RawRow {
 // approve/decline modal (GlobalItemShareListener) is already the real UI
 // for it, and showing it a second time as a notification was a real
 // duplicate-notice bug reported live.
+//
+// Widened again 2026-12-13 (explicit user request) to also carry
+// 'order_item_cancelled' (notify_order_item_cancelled's diner-facing
+// inserts) — same current-visit-only session scoping as billing_link_
+// cancelled/item_share_resolved above; it used to be typed 'order_status'
+// and show on the bell instead, which is what moved.
 export function usePaymentNotifications(userId: string | undefined, sessionId?: string | null) {
   const [notifications, setNotifications] = useState<PaymentNotification[]>([]);
   const [loading, setLoading] = useState(true);
@@ -69,7 +75,7 @@ export function usePaymentNotifications(userId: string | undefined, sessionId?: 
     let query = supabase.from('notifications').select('id, type, title, body, sent_at, read_at').eq('user_id', userId);
     query = sessionId
       ? query.or(
-          `type.eq.payment_completed,and(type.eq.billing_link_cancelled,session_id.eq.${sessionId}),and(type.eq.item_share_resolved,session_id.eq.${sessionId})`,
+          `type.eq.payment_completed,and(type.eq.billing_link_cancelled,session_id.eq.${sessionId}),and(type.eq.item_share_resolved,session_id.eq.${sessionId}),and(type.eq.order_item_cancelled,session_id.eq.${sessionId})`,
         )
       : query.eq('type', 'payment_completed');
     const { data } = await query.order('sent_at', { ascending: false }).limit(20).returns<RawRow[]>();
@@ -138,7 +144,20 @@ export function usePaymentNotifications(userId: string | undefined, sessionId?: 
     await supabase.from('notifications').update({ read_at: readAt }).eq('id', id);
   }, []);
 
+  // "סמן הכל כנקרא" (2026-12-13, explicit user request) — bulk version of
+  // markRead above. Scoped to exactly the ids already loaded into this
+  // hook's own state (not a fresh server-side query re-deriving the same
+  // type/session filter), so it can never touch a row this mail icon isn't
+  // itself showing.
+  const markAllRead = useCallback(async () => {
+    const unreadIds = notifications.filter((n) => n.readAt === null).map((n) => n.id);
+    if (unreadIds.length === 0) return;
+    const readAt = new Date().toISOString();
+    setNotifications((prev) => prev.map((n) => (n.readAt === null ? { ...n, readAt } : n)));
+    await supabase.from('notifications').update({ read_at: readAt }).in('id', unreadIds);
+  }, [notifications]);
+
   const unreadCount = notifications.filter((n) => n.readAt === null).length;
 
-  return { loading, notifications, unreadCount, markRead };
+  return { loading, notifications, unreadCount, markRead, markAllRead };
 }

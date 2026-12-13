@@ -131,8 +131,11 @@ Deno.serve(async (req) => {
   // this exact dish (see that function's own migration comment). Fire-and-
   // forget, same reasoning as update-order-item's own call: the item is
   // already cancelled either way, so a notification-insert hiccup must
-  // never turn this into a failed approval.
-  const { error: notifyError } = await admin.rpc("notify_order_item_cancelled", { p_order_item_id: request.order_item_id });
+  // never turn this into a failed approval. p_cancelled_by_staff: true — this
+  // is always a manager approving a waiter's cancellation request, never the
+  // diner acting on their own item (2026-12-13, explicit user report asking
+  // the notification to say who cancelled it).
+  const { error: notifyError } = await admin.rpc("notify_order_item_cancelled", { p_order_item_id: request.order_item_id, p_cancelled_by_staff: true });
   if (notifyError) {
     console.error("decide-order-item-cancellation-request notify failed", notifyError);
   }

@@ -435,6 +435,10 @@ const translations = {
     // Mail icon — account/promo messages, including the open-visit reminder
     mailTitle: 'ההודעות שלכם',
     mailEmpty: 'אין הודעות חדשות.',
+    // Shared by both the mail and bell dropdowns (2026-12-13, explicit user
+    // request) — bulk "mark all as read" button shown in each panel's
+    // header once that panel has something unread.
+    markAllAsRead: 'סמן הכל כנקרא',
     openSessionReminderPrefix: 'יש לכם ביקור פעיל במסעדת ',
     openSessionReminderMiddle: ', שולחן ',
     openSessionReminderSuffix: ', שעדיין לא נסגר. ',
@@ -524,15 +528,6 @@ const translations = {
     // the English value right below is still live, since English's singular
     // "they" needs no gendering.
     personalAccountLinkRequestMessage: '{name} מבקש/ת להוסיף אותך לחשבון האישי שלו/ה, כך שהוא/היא ישלם/תשלם עבורך (או שתתחלק איתו/ה שווה בשווה). לאשר?',
-    // Real key present for parity only — GlobalBillingLinkListener.tsx
-    // always uses buildPersonalAccountMergeRequestMessageHe (its own
-    // hand-written gendered builder) for Hebrew, same as
-    // personalAccountLinkRequestMessage above already does for its own
-    // flow; this plain key is only ever actually rendered in English.
-    personalAccountMergeRequestMessageAsTarget:
-      '{name} מבקש/ת להצטרף לחשבון המשותף שלך עם {otherName}. אם תאשר/י (וגם {otherName} יאשר/תאשר), תצטרפו שלושתכם לחשבון אחד בחלוקה שווה. לאשר?',
-    personalAccountMergeRequestMessageAsOwner:
-      '{name} מבקש/ת להצטרף לחשבון המשותף שלך עם {otherName}. אם תאשר/י (וגם {otherName} יאשר/תאשר), החלוקה תהפוך לשווה בין שלושתכם — אתה/את נשאר/ת בעל/ת החשבון. לאשר?',
     personalAccountLinkApproveButton: 'אשר',
     personalAccountLinkDeclineButton: 'סרב',
     personalAccountLinkRequestFailedTitle: 'לא הצלחנו לעדכן',
@@ -558,31 +553,36 @@ const translations = {
     // covers that direction too, naming the owner's existing dependent
     // instead of an owner (the tapped person already IS the owner here).
     addAccountMembersAlreadyLinkedLabelOwner: 'כבר {managesVerb} חשבון משותף עם {name}',
-    mergeWarningTitle: 'כבר מקושר/ת לחשבון אחר',
-    // {linkedVerb}/{managesVerb} (2026-12-13, explicit user request): every
-    // other message in this feature family resolves the REAL gender of the
-    // specific person it names when that data is available (see
-    // GlobalBillingLinkListener.tsx's own buildPersonalAccountLinkRequestMessageHe) —
-    // this one used to hardcode the slash-notation fallback unconditionally
-    // instead of ever checking friend/mergeTarget's own known gender. Fixed
-    // at the call site (bill-summary.tsx), not here — the English strings
-    // below don't need either token at all (no gender agreement), and
-    // String.replace on a token that isn't present is a harmless no-op.
-    mergeWarningMessage: '{name} כבר {linkedVerb} לחשבון המשותף של {ownerName}. להמשיך בכל זאת? אם שניכם תאשרו, תצטרפו שלושתכם לחשבון אחד בחלוקה שווה.',
-    mergeWarningMessageOwner: '{name} כבר {managesVerb} חשבון משותף עם {otherName}. להמשיך בכל זאת? אם שניהם יאשרו, תצטרפו שלושתכם לחשבון אחד בחלוקה שווה.',
-    // ALREADY_LINKED_UNMERGEABLE — the narrow supported case doesn't apply
-    // (the existing owner has another dependent besides the target, or
-    // this diner already owns/belongs to a group of their own). Explains
-    // the real limitation and the actual way out, not just "failed".
-    mergeUnmergeableTitle: 'לא ניתן לאחד קבוצות',
-    mergeUnmergeableMessage: 'אי אפשר לאחד שתי קבוצות חיוב קיימות. כדי להצטרף, יש לפרק קודם את החשבון המשותף הקיים (לחזור לחשבון אישי נפרד לכל אחד), ולנסות שוב.',
-    mergeProposeFailedTitle: 'לא הצלחנו לשלוח את הבקשה',
-    mergeProposeFailedMessage: 'משהו השתבש בשליחת הבקשה. נסו שוב בעוד רגע.',
-    mergeRequestSentTitle: 'הבקשה נשלחה',
-    // Role-neutral on purpose (2026-12-13) — covers both directions
-    // (tapping the dependent or tapping the owner directly) with one
-    // message, since "the other party" is correct either way.
-    mergeRequestSentMessage: 'הבקשה נשלחה ל-{name} ולצד הנוסף בחשבון המשותף שלו/ה. ההצטרפות תתבצע רק אחרי ששניהם יאשרו.',
+    // "No group merging, ever" (2026-12-13, explicit user request — replaces
+    // the earlier "propose a merge" flow and its 5 translation keys
+    // entirely). Tapping an already-linked-elsewhere candidate always
+    // blocks outright now, with one of two tailored messages — never an
+    // option to continue/merge. {linkedVerb}/{managesVerb} resolve the real
+    // gender of the specific person they name, same convention as every
+    // other gendered message in this feature family.
+    addMemberBlockedTitle: 'לא ניתן להוסיף חבר מקושר',
+    // Plain dependent of someone else: only THAT owner may add further
+    // members to their own group — the user's own explicit rule ("רק בעל
+    // החשבון שהוסיף את B יכול להוסיף גם את C וכו'").
+    addMemberBlockedMessageDependent:
+      '{name} כבר {linkedVerb} לחשבון המשותף של {ownerName}. רק {ownerName} יכול/ה להוסיף חברים נוספים לקבוצה הזו. כדי להצטרף לקבוצה אחרת, {name} צריך/ה לעזוב קודם את החשבון הנוכחי.',
+    // Candidate is itself the owner of its own group — two existing groups
+    // never combine directly; the user's own explicit rule ("קבוצה שרוצה
+    // להתמזג... צריכה תחילה להתפצל... ורק אז להתווסף לקבוצה האחרת").
+    addMemberBlockedMessageOwner:
+      '{name} כבר {managesVerb} חשבון משותף משלו/ה. לא ניתן לאחד שתי קבוצות קיימות — כדי לאחד, יש לפרק קודם את הקבוצה הקיימת (כל חבר חוזר לחשבונו האישי), ולהוסיף כל אחד בנפרד לאחר מכן.',
+    // "Warn before an item-share gets auto-voided" (2026-12-13, explicit
+    // user request) — shown in the friend-picker's own ConfirmModal BEFORE
+    // the owner commits to a selection that would make an already-accepted
+    // item-share fully contained in the resulting group (see
+    // findSharesVoidedByContainment's own comment, and
+    // void_item_shares_contained_in_group, the real server-side rule this
+    // previews). {dishes} is a comma-joined list — deliberately no gender
+    // agreement needed, same reason the English translations below never
+    // include gender tokens like {linkedVerb}/{managesVerb}.
+    itemShareWillBeVoidedTitle: 'שיתוף פריט יבוטל אוטומטית',
+    itemShareWillBeVoidedMessage:
+      'לאחר ההוספה, שיתוף הפריט "{dishes}" יבוטל אוטומטית — כל השותפים לשיתוף ייכללו בחלוקה השווה של החשבון המשותף, וההזמנה תחושב כחלק מהחלוקה הכללית. להמשיך?',
     // "!" info button next to the heading above the carousel (2026-11-15,
     // explicit request) — same small light-blue circle + information-outline
     // icon convention as AccountScreen.tsx's own info button, explaining
@@ -620,6 +620,13 @@ const translations = {
     // any item-share — so a smaller number here reads as expected, not as a
     // missing 120 ₪.
     billSummaryMyOwnOrderLabel: 'הסכום שלא שותף',
+    // Real fix (2026-12-13, explicit user report, same-day follow-up) —
+    // billSummaryMyOwnOrderLabel's own "not shared" framing is wrong once
+    // this row renders with no item-share involved at all (just a personal-
+    // account group, see bill-summary.tsx's own hasGroup condition on this
+    // row) — plain "your amount", mirroring billSummaryMemberOrderLabel's
+    // own "{name}'s amount" one line below for everyone else in this list.
+    billSummaryMyOwnAmountLabel: 'הסכום שלך',
     // Per-member breakdown line (2026-11-26, explicit user request) — "הסכום
     // של {name}", not a bare name, so it reads as one itemized list with
     // billSummaryMyOwnOrderLabel above it, same "סכום" convention.
@@ -1214,6 +1221,7 @@ const translations = {
     // Mail icon — account/promo messages, including the open-visit reminder
     mailTitle: 'Your messages',
     mailEmpty: 'No new messages.',
+    markAllAsRead: 'Mark all as read',
     openSessionReminderPrefix: 'You have an active visit at ',
     openSessionReminderMiddle: ', table ',
     openSessionReminderSuffix: ", that hasn't been closed yet. ",
@@ -1265,10 +1273,6 @@ const translations = {
     billingLinkCancelFailedMessage: 'Something went wrong cancelling this. Please try again in a moment.',
     personalAccountLinkRequestTitle: 'Personal account request',
     personalAccountLinkRequestMessage: "{name} wants to add you to their personal account, so they'll pay for you (or you'll split evenly). Approve?",
-    personalAccountMergeRequestMessageAsTarget:
-      '{name} wants to join your shared account with {otherName}. If you approve (and {otherName} does too), all three of you will join one account with an even split. Approve?',
-    personalAccountMergeRequestMessageAsOwner:
-      '{name} wants to join your shared account with {otherName}. If you approve (and {otherName} does too), the split will become even among all three of you — you stay the owner. Approve?',
     personalAccountLinkApproveButton: 'Approve',
     personalAccountLinkDeclineButton: 'Decline',
     personalAccountLinkRequestFailedTitle: "We couldn't update this",
@@ -1286,26 +1290,29 @@ const translations = {
     // covers that direction too, naming the owner's existing dependent
     // instead of an owner (the tapped person already IS the owner here).
     addAccountMembersAlreadyLinkedLabelOwner: 'Already manages a shared account with {name}',
-    mergeWarningTitle: 'Already linked to another account',
-    mergeWarningMessage:
-      '{name} is already linked to {ownerName}’s shared account. Continue anyway? If you both approve, all three of you will join one account with an even split.',
-    mergeWarningMessageOwner:
-      '{name} already manages a shared account with {otherName}. Continue anyway? If both of them approve, all three of you will join one account with an even split.',
-    mergeUnmergeableTitle: "Can't merge groups",
-    mergeUnmergeableMessage:
-      "Merging two existing billing groups isn't supported. To join, the existing shared account needs to be split back into separate personal accounts first, then try again.",
-    mergeProposeFailedTitle: "We couldn't send the request",
-    mergeProposeFailedMessage: 'Something went wrong sending the request. Please try again in a moment.',
-    mergeRequestSentTitle: 'Request sent',
-    // Role-neutral on purpose (2026-12-13) — covers both directions
-    // (tapping the dependent or tapping the owner directly) with one
-    // message, since "the other party" is correct either way.
-    mergeRequestSentMessage: "The request was sent to {name} and the other party in their shared account. Joining only happens once both of them approve.",
+    // "No group merging, ever" (2026-12-13, explicit user request — replaces
+    // the earlier "propose a merge" flow and its 5 translation keys
+    // entirely). Tapping an already-linked-elsewhere candidate always
+    // blocks outright now, with one of two tailored messages — never an
+    // option to continue/merge.
+    addMemberBlockedTitle: 'Linked member cannot be added',
+    // Plain dependent of someone else: only THAT owner may add further
+    // members to their own group.
+    addMemberBlockedMessageDependent:
+      '{name} is already linked to {ownerName}’s shared account. Only {ownerName} can add further members to this group. To join a different group, {name} needs to leave their current account first.',
+    // Candidate is itself the owner of its own group — two existing groups
+    // never combine directly.
+    addMemberBlockedMessageOwner:
+      '{name} already manages a shared account of their own. Two existing groups can’t be merged directly — to combine them, the existing group needs to be split first (every member back to their own personal account), then each person can be added individually.',
+    itemShareWillBeVoidedTitle: 'An item-share will be cancelled automatically',
+    itemShareWillBeVoidedMessage:
+      'Once added, the separate share on "{dishes}" will be cancelled automatically — everyone who shared it will be included in the combined account\'s even split instead, and the order will be billed as part of that split. Continue?',
     addAccountMembersInfoTitle: 'What does adding a member to your personal account mean?',
     addAccountMembersInfoExplanation: "When you add other members from the table to your personal account, their orders become part of your account — so you can pay for them, or split the total evenly between you.",
     billSummaryOverallTotalLabel: 'Overall total',
     billSummaryBreakdownTitle: 'Billing breakdown',
     billSummaryMyOwnOrderLabel: 'Amount not shared',
+    billSummaryMyOwnAmountLabel: 'Your amount',
     billSummaryMemberOrderLabel: "{name}'s amount",
     includedItemShareSectionTitle: 'Included in the payment',
     billSummaryTotalLabel: 'Total',
