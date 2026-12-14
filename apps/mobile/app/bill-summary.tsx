@@ -546,8 +546,22 @@ export function BillSummaryModal({
   // diner) means combinedGroupParticipantIds is just [self], so a share's
   // other-party ids — never the diner's own — can never be a subset of
   // it, and the line always shows: nothing to be "contained" by yet.
-  const containedItemShareLines = myItemShareLines.filter((line) => line.otherParticipantIds.every((id) => combinedGroupParticipantIds.includes(id)));
-  const shownItemShareLines = myItemShareLines.filter((line) => !line.otherParticipantIds.every((id) => combinedGroupParticipantIds.includes(id)));
+  // Real bug found live (2026-12-14, explicit user report, live test): this
+  // used to check line.otherParticipantIds here — correct for a
+  // 'shared_out' line (every accepted invitee), but an 'accepted_in' line's
+  // otherParticipantIds deliberately holds ONLY the orderer, never this
+  // participant's fellow accepted invitees (see ItemShareLine's own
+  // comment). On a 3-party share (Dor orders, Uri+Shimon both accept), once
+  // Uri alone groups with Dor, this wrongly saw Uri's own line as "every
+  // other party is in my group" (its one-element otherParticipantIds=[Dor]
+  // trivially passed .every()) and hid it — even though Shimon, still
+  // outside the group, has a live, un-contained obligation on the exact
+  // same dish. allOtherPartyIds always carries the real full party set
+  // (orderer + every accepted invitee, siblings included), so this now
+  // requires ALL of them in the group, matching the original design intent
+  // described below.
+  const containedItemShareLines = myItemShareLines.filter((line) => line.allOtherPartyIds.every((id) => combinedGroupParticipantIds.includes(id)));
+  const shownItemShareLines = myItemShareLines.filter((line) => !line.allOtherPartyIds.every((id) => combinedGroupParticipantIds.includes(id)));
   const myOwnLineAmount = myAmountComponents.poolable + containedItemShareLines.reduce((sum, line) => sum + line.myShare, 0);
   const participantNameById = new Map(participants.map((p) => [p.participantId, p.displayName]));
   // Shared by the viewer's own "פריטים משותפים" section AND the 'full'-mode
@@ -688,11 +702,15 @@ export function BillSummaryModal({
     .map((id) => {
       const components = computeEffectiveAmountComponents(items, id ?? '', itemShareRequests);
       const memberItemShareLines = computeItemShareLines(items, id ?? '', itemShareRequests);
+      // Same allOtherPartyIds fix as containedItemShareLines above — this
+      // member's own 'accepted_in' lines need the full party set, not just
+      // the orderer, to correctly detect a sibling invitee left outside the
+      // group.
       const containedLocked = memberItemShareLines
-        .filter((line) => line.otherParticipantIds.every((pid) => combinedGroupParticipantIds.includes(pid)))
+        .filter((line) => line.allOtherPartyIds.every((pid) => combinedGroupParticipantIds.includes(pid)))
         .reduce((sum, line) => sum + line.myShare, 0);
       const externalItemShareLines = memberItemShareLines.filter(
-        (line) => !line.otherParticipantIds.every((pid) => combinedGroupParticipantIds.includes(pid)),
+        (line) => !line.allOtherPartyIds.every((pid) => combinedGroupParticipantIds.includes(pid)),
       );
       return {
         participantId: id,

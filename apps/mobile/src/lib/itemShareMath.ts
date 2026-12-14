@@ -155,6 +155,24 @@ export interface ItemShareLine {
   // each line correctly ("משותף עם X" vs. "הוזמן ע\"י X") without
   // re-deriving which direction it is from the data itself.
   direction: 'shared_out' | 'accepted_in';
+  // Real bug found live (2026-12-14, explicit user report): the "is this
+  // share fully contained inside my billing group" check (bill-summary.tsx's
+  // own containedItemShareLines) was built against otherParticipantIds —
+  // correct for 'shared_out' (it already lists every accepted invitee), but
+  // for 'accepted_in' otherParticipantIds deliberately holds ONLY the
+  // orderer (see above), never this participant's fellow accepted
+  // invitees. On a 3+-party share (orderer + 2 invitees), the invitee who
+  // groups with ONLY the orderer then had their own line wrongly treated as
+  // "fully contained" — the OTHER invitee, left outside the group, was
+  // silently dropped from the containment check even though their own
+  // obligation on the same dish is still live and un-contained. This field
+  // always carries the REAL full party set — orderer + every accepted
+  // invitee, siblings included — so a containment check can require ALL of
+  // them to be in the group, not just whichever single id this direction
+  // happens to put in otherParticipantIds. Display code must keep using
+  // otherParticipantIds (it still correctly names just the orderer for
+  // 'accepted_in'); only a containment/voiding check should read this.
+  allOtherPartyIds: string[];
 }
 
 export function computeItemShareLines(items: AccountItem[], participantId: string, requests: ItemShareRequest[]): ItemShareLine[] {
@@ -173,7 +191,8 @@ export function computeItemShareLines(items: AccountItem[], participantId: strin
     if (acceptedInvites.length === 0) continue;
     const itemCost = item.unitPrice * item.quantity;
     const myShare = splitSharedItemCost({ baseCost: itemCost, modifierCost: 0, acceptedInviteeCount: acceptedInvites.length }).ordererShare;
-    lines.push({ dishName: item.dishName, myShare, otherParticipantIds: acceptedInvites.map((invite) => invite.inviteeParticipantId), direction: 'shared_out' });
+    const inviteeIds = acceptedInvites.map((invite) => invite.inviteeParticipantId);
+    lines.push({ dishName: item.dishName, myShare, otherParticipantIds: inviteeIds, allOtherPartyIds: inviteeIds, direction: 'shared_out' });
   }
 
   for (const request of requests) {
@@ -181,11 +200,24 @@ export function computeItemShareLines(items: AccountItem[], participantId: strin
     const myInvite = request.invites.find((invite) => invite.inviteeParticipantId === participantId && invite.status === 'accepted');
     if (!myInvite) continue;
     const divisor = acceptedDivisor(request);
+    // Every OTHER accepted party on this request besides me — the orderer
+    // plus any sibling invitee — needed for allOtherPartyIds (see its own
+    // comment on ItemShareLine for why otherParticipantIds alone isn't
+    // enough here).
+    const otherAcceptedInviteeIds = request.invites
+      .filter((invite) => invite.status === 'accepted' && invite.inviteeParticipantId !== participantId)
+      .map((invite) => invite.inviteeParticipantId);
     for (const orderItemId of request.orderItemIds) {
       const item = items.find((candidate) => candidate.id === orderItemId);
       if (!item || item.participantId === participantId) continue;
       const myShare = splitSharedItemCost({ baseCost: item.unitPrice * item.quantity, modifierCost: 0, acceptedInviteeCount: divisor - 1 }).inviteeShare;
-      lines.push({ dishName: item.dishName, myShare, otherParticipantIds: [request.ordererParticipantId], direction: 'accepted_in' });
+      lines.push({
+        dishName: item.dishName,
+        myShare,
+        otherParticipantIds: [request.ordererParticipantId],
+        allOtherPartyIds: [request.ordererParticipantId, ...otherAcceptedInviteeIds],
+        direction: 'accepted_in',
+      });
     }
   }
 

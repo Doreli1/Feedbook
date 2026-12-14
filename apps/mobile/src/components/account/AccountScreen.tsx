@@ -1026,6 +1026,17 @@ export function AccountScreen({
 
   const sharedOrdererGroups = useMemo(() => {
     const groups = new Map<string, SharedOrdererGroup>();
+    // Real bug found live (2026-12-14, explicit user report): the
+    // containment filter below used to check only group.ordererParticipantId
+    // (see its own comment, now corrected) — on a 3+-party share this wrongly
+    // ignores sibling invitees who never joined the group. partyIdsByOrderer
+    // accumulates the REAL full party set per orderer's card — the orderer
+    // plus every accepted invitee across every request merged into that
+    // card (a dish split into multiple requests, per this memo's own
+    // top-of-file comment, can merge several requests into one card) — so
+    // the filter can require ALL of them, not just the orderer, to be in
+    // the viewer's group.
+    const partyIdsByOrderer = new Map<string, Set<string>>();
     for (const request of itemShareRequests) {
       if (request.status !== 'resolved') continue;
       const acceptedInvites = request.invites.filter((invite) => invite.status === 'accepted');
@@ -1056,6 +1067,10 @@ export function AccountScreen({
           dishRows,
         });
       }
+      const partyIds = partyIdsByOrderer.get(request.ordererParticipantId) ?? new Set<string>();
+      partyIds.add(request.ordererParticipantId);
+      for (const invite of acceptedInvites) partyIds.add(invite.inviteeParticipantId);
+      partyIdsByOrderer.set(request.ordererParticipantId, partyIds);
     }
     // Real bug found live (2026-12-12, explicit user report): a group
     // stayed in this list with an empty dishRows array once every dish it
@@ -1082,12 +1097,25 @@ export function AccountScreen({
     // only bug. bill-summary.tsx already excludes a share this same way via
     // its own containedItemShareLines (every other party already inside the
     // viewer's combinedGroupParticipantIds); this list never had the
-    // equivalent check. ordererParticipantId is the only "other party" a
-    // card like this can have (one card per orderer), so the same
-    // containment test collapses to a single membership check.
-    return Array.from(groups.values()).filter(
-      (group) => group.dishRows.length > 0 && !combinedGroupParticipantIds.includes(group.ordererParticipantId),
-    );
+    // equivalent check.
+    //
+    // Real bug found live (2026-12-14, explicit user report, live test):
+    // the fix above wrongly assumed "ordererParticipantId is the only
+    // 'other party' a card like this can have" — true only for a 2-party
+    // share (orderer + 1 invitee). On a 3-party share (Dor orders a dish,
+    // both Uri and Shimon accept), once Uri alone adds Dor to his personal
+    // account, this check saw only "is Dor (the orderer) in my group?" —
+    // yes — and hid the card from Uri's own table, even though Shimon,
+    // still outside the group, has a live, un-contained obligation on the
+    // exact same dish. Now checks partyIdsByOrderer's full accumulated set
+    // (orderer + every accepted invitee, siblings included) instead of
+    // just the orderer, matching bill-summary.tsx's own allOtherPartyIds fix
+    // for the identical bug.
+    return Array.from(groups.values()).filter((group) => {
+      if (group.dishRows.length === 0) return false;
+      const partyIds = partyIdsByOrderer.get(group.ordererParticipantId);
+      return !(partyIds && Array.from(partyIds).every((id) => combinedGroupParticipantIds.includes(id)));
+    });
   }, [itemShareRequests, items, participants, participantId, combinedGroupParticipantIds]);
   // Forced personal-only for a bar regardless of subTab state (defensive —
   // subTab is never actually set to 'general' for a bar since that tab

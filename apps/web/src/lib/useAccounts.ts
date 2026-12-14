@@ -78,9 +78,25 @@ export interface AccountParticipant {
   // ticket whose diner never signed in with a real profile.
   displayName: string | null;
   items: AccountOrderItem[];
-  // This diner's own share of the bill — sum of their own non-cancelled
-  // items only (same exclusion rule as AccountRow.totalCost), 2026-10-21
-  // per explicit request ("נתח של סך התשלום לכל סועד").
+  // This diner's own REAL share of the bill (2026-12-14, explicit user
+  // report/question — see the live Dor/Uri/Shimon test below) — same
+  // group-aware figure confirm-card-payment/confirm-cash-payment would
+  // actually charge, not just this diner's own raw order total. Starts as
+  // the raw sum of their own non-cancelled items (same exclusion rule as
+  // AccountRow.totalCost), same as always, 2026-10-21 per explicit request
+  // ("נתח של סך התשלום לכל סועד") — but once a real personal-account group
+  // exists (session_participants.billed_to_participant_id), this is
+  // overwritten below by the real even/full-split math, mirroring
+  // confirm-card-payment's own perSharePoolable/combinedSubtotal exactly
+  // (locked item-share amounts are always added back individually, never
+  // pooled — same separation as everywhere else in this codebase). Real
+  // bug found live: this screen never read billed_to_participant_id/
+  // account_split_mode at all before this fix — a diner who joined another
+  // diner's personal account with an even split still showed their own
+  // unpooled raw total here, which could differ substantially from what a
+  // real card charge would actually be (confirmed live: 165/122 shown here
+  // for two diners actually grouped "even", vs. the real 143.50/143.50 a
+  // real charge would produce).
   totalCost: number;
   // This diner's own tip (payment_participant_shares.tip_amount, keyed by
   // participant_id this time instead of summed per-session) — 2026-10-21,
@@ -383,11 +399,27 @@ export function useAccounts(restaurantId: string | undefined) {
       // above — the bar deliberately has no per-diner identity to merge in
       // (AccountRow.isBar's own participants are keyed by pickup ticket,
       // not session_participants; see scan-qr's own comment on why).
+      // billed_to_participant_id/account_split_mode added (2026-12-14) —
+      // see AccountParticipant.totalCost's own comment for why this query
+      // (already fetching every table session_participant for the
+      // restaurant, unscoped to one session) is the natural single place to
+      // source the personal-account group lookup used by the real-charge
+      // pass further below.
       supabase
         .from('session_participants')
-        .select('id, session_id, user_id, sub_account_number, left_at, table_sessions!inner(restaurant_id)')
+        .select('id, session_id, user_id, sub_account_number, left_at, billed_to_participant_id, account_split_mode, table_sessions!inner(restaurant_id)')
         .eq('table_sessions.restaurant_id', restaurantId)
-        .returns<{ id: string; session_id: string; user_id: string | null; sub_account_number: string; left_at: string | null }[]>(),
+        .returns<
+          {
+            id: string;
+            session_id: string;
+            user_id: string | null;
+            sub_account_number: string;
+            left_at: string | null;
+            billed_to_participant_id: string | null;
+            account_split_mode: 'even' | 'full';
+          }[]
+        >(),
       // "Split this item with table-mates" sync (2026-12-10) — Web Admin had
       // ZERO awareness of this feature until now (confirmed directly: no
       // query anywhere in this app ever touched these three tables).
@@ -449,6 +481,13 @@ export function useAccounts(restaurantId: string | undefined) {
       if (!participantId) return 'open';
       return paymentStatusByParticipantId.get(participantId) === 'paid' || leftAtByParticipantId.has(participantId) ? 'paid' : 'open';
     }
+    // Personal-account group lookup (2026-12-14) — see
+    // AccountParticipant.totalCost's own comment for the full story. Read
+    // once here from allTableParticipants (every real table
+    // session_participant for this restaurant), applied below once every
+    // participant's raw totalCost is final.
+    const billedToByParticipantId = new Map((allTableParticipants ?? []).map((sp) => [sp.id, sp.billed_to_participant_id]));
+    const splitModeByParticipantId = new Map((allTableParticipants ?? []).map((sp) => [sp.id, sp.account_split_mode]));
 
     // Diner display names for bar pickup tickets aren't needed here (the
     // row shows the ticket number itself, same as useOrders.ts's kitchen
@@ -672,6 +711,14 @@ export function useAccounts(restaurantId: string | undefined) {
         }
       }
     }
+    // Each participant's own locked amount (2026-12-14) — the slice of
+    // totalCost that comes from a resolved item-share, in EITHER direction,
+    // tracked separately from totalCost itself so the real-charge pass
+    // below can pool only the REMAINING, non-locked ("poolable") portion
+    // across a personal-account group — same poolable/locked separation
+    // confirm-card-payment and mobile's own itemShareMath.ts already use.
+    // Keyed by participantId, same keys as sessionRow.participants.
+    const lockedAmountByParticipantId = new Map<string, number>();
     for (const sessionRow of bySession.values()) {
       const displayNumberByParticipantId = new Map(sessionRow.participants.map((p) => [p.participantId, p.displayNumber]));
       for (const participant of sessionRow.participants) {
@@ -697,18 +744,84 @@ export function useAccounts(restaurantId: string | undefined) {
           // locked. The modifier portion (already folded into that same
           // main-loop total) is untouched, so it stays fully the orderer's.
           participant.totalCost += proratedAmount - baseTotal;
+          lockedAmountByParticipantId.set(participant.participantId, (lockedAmountByParticipantId.get(participant.participantId) ?? 0) + proratedAmount);
           item.proratedAmount = proratedAmount;
           item.sharedWithDisplayNumbers = acceptedInvites.map((i) => displayNumberByParticipantId.get(i.invitee_participant_id) ?? '—');
           for (const invite of acceptedInvites) {
             const inviteeParticipant = sessionRow.participants.find((p) => p.participantId === invite.invitee_participant_id);
             if (!inviteeParticipant) continue; // every real session_participant has a row by now — defensive only
             inviteeParticipant.totalCost += proratedAmount;
+            lockedAmountByParticipantId.set(
+              inviteeParticipant.participantId,
+              (lockedAmountByParticipantId.get(inviteeParticipant.participantId) ?? 0) + proratedAmount,
+            );
             inviteeParticipant.acceptedSharedItems.push({
               id: `${item.id}-${invite.invitee_participant_id}`,
               dishName: item.dishName,
               orderedByDisplayNumber: participant.displayNumber,
               myShare: proratedAmount,
             });
+          }
+        }
+      }
+    }
+
+    // Real-charge personal-account group pass (2026-12-14, explicit user
+    // report/question) — see AccountParticipant.totalCost's own comment for
+    // the full story. Runs after every participant's raw totalCost AND
+    // lockedAmountByParticipantId are both final, before the bottom-up
+    // paymentStatus pass below (so a dependent correctly zeroed out under
+    // 'full' mode here can still resolve to 'paid' there once the session
+    // closes, same as confirm-card-payment's own real status: "paid",
+    // amount_paid 0 for a 'full'-mode dependent).
+    //
+    // Table only — NOT run for the bar. A bar "participant" row here is
+    // keyed per order (`bar-${order.id}`, see where participants are built
+    // above), not per real diner (session_participants.id) the way a table
+    // row is — the same diner's two separate rounds already produce two
+    // separate rows today, a pre-existing identity gap unrelated to this
+    // fix. Grouping math needs one row per real person, so attempting it
+    // on the bar's per-order rows would silently double/under-count
+    // whenever a diner orders more than once — out of scope here.
+    for (const sessionRow of bySession.values()) {
+      if (sessionRow.isBar) continue;
+      const groupsByAnchorId = new Map<string, AccountParticipant[]>();
+      for (const participant of sessionRow.participants) {
+        const anchorId = billedToByParticipantId.get(participant.participantId) ?? participant.participantId;
+        const group = groupsByAnchorId.get(anchorId) ?? [];
+        group.push(participant);
+        groupsByAnchorId.set(anchorId, group);
+      }
+      for (const [anchorId, members] of groupsByAnchorId) {
+        // Solo diner (no one billed to them, and they're not billed to
+        // anyone else either) — leave their already-correct raw totalCost
+        // untouched, same as the common case has always behaved.
+        if (members.length <= 1) continue;
+        const locked = (id: string) => lockedAmountByParticipantId.get(id) ?? 0;
+        const combinedPoolable = members.reduce((sum, m) => sum + (m.totalCost - locked(m.participantId)), 0);
+        const combinedLocked = members.reduce((sum, m) => sum + locked(m.participantId), 0);
+        // The owner's own row holds the real, live split-mode choice
+        // (set_account_split_mode only ever updates the caller's own row —
+        // see that migration's own comment) — defaults to 'even', same
+        // default the mobile client and the DB column itself both use.
+        const splitMode = splitModeByParticipantId.get(anchorId) ?? 'even';
+        if (splitMode === 'full') {
+          // Mirrors confirm-card-payment's own 'full' branch exactly: the
+          // owner's real charge is the combined subtotal (everyone's
+          // poolable + everyone's locked); every dependent's real charge is
+          // 0 — no money actually moves on their behalf.
+          for (const member of members) {
+            member.totalCost = member.participantId === anchorId ? combinedPoolable + combinedLocked : 0;
+          }
+        } else {
+          // 'even' — only the poolable pool is divided equally across every
+          // member (owner included); each member's own locked amount is
+          // added back individually, never pooled, no matter who else is in
+          // the group — same perSharePoolable shape as confirm-card-payment
+          // and bill-summary.tsx's own myShareOfCombined.
+          const perSharePoolable = combinedPoolable / members.length;
+          for (const member of members) {
+            member.totalCost = perSharePoolable + locked(member.participantId);
           }
         }
       }
