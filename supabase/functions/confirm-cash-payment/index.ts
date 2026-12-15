@@ -141,6 +141,14 @@ Deno.serve(async (req) => {
   }
   const callerId = userData.user.id;
 
+  // Real gap found live (2026-12-14/15, follow-up to
+  // 20261214130000_item_share_pending_invite_blocks_payment.sql) — see
+  // confirm-card-payment/index.ts's own matching comment for the full
+  // trace: without this sweep, a forgotten pending invite nobody answers
+  // would block this group's payment indefinitely instead of just the one
+  // minute the expiry window implies.
+  await admin.rpc("expire_stale_item_share_requests");
+
   let rawBody: unknown;
   try {
     rawBody = await req.json();

@@ -53,6 +53,16 @@ function findLiveOrdererRequestForItem(orderItemId: string, ordererParticipantId
   return candidates.reduce((latest, r) => (new Date(r.createdAt).getTime() > new Date(latest.createdAt).getTime() ? r : latest));
 }
 
+// Confirmed scenario (2026-12-15): in a one-orderer-vs-many-invitees share
+// where only SOME invitees accept and others decline — explicitly, or via
+// expire_stale_item_share_requests()'s 1-minute "no response = decline"
+// sweep — this divisor only ever counts the ones who actually accepted. A
+// declined/never-responded invitee is fully excluded from the split, not
+// absorbed into the orderer's share: the remaining parties end up splitting
+// evenly among themselves, exactly as if the declined invitee had never
+// been invited at all. Live-computed on every read, so the split updates
+// automatically the moment an invite's status flips — no separate
+// "finalize the split" step exists.
 function acceptedDivisor(request: ItemShareRequest): number {
   return 1 + request.invites.filter((invite) => invite.status === 'accepted').length;
 }
@@ -226,17 +236,28 @@ export function computeItemShareLines(items: AccountItem[], participantId: strin
 
 // Whether any of the given participants has a bill that still depends on an
 // unresolved item-share request — either as the orderer (their own item's
-// final price isn't known yet) or as someone who already accepted an
-// invite whose request hasn't fully resolved (every invitee needs to
-// answer before the divisor is final). A participant who merely has a
-// still-PENDING, not-yet-answered invite isn't blocked by it — nothing on
-// their own bill depends on an item until they actually accept it.
+// final price isn't known yet) or as an invitee (accepted OR still-pending)
+// on a request that hasn't fully resolved (every invitee needs to answer
+// before the divisor is final). Real gap found live (2026-12-14, explicit
+// user follow-up question, mirrors has_unresolved_item_share's own
+// 20261214130000_item_share_pending_invite_blocks_payment.sql fix): a
+// still-pending, not-yet-answered invite used to NOT block here, on the
+// (locally true but group-blind) theory that nothing on the invitee's OWN
+// bill depends on an unanswered item yet — but when that invitee is merged
+// into a billing GROUP with someone else, the group could pay and close out
+// entirely before the invitee ever responds, permanently orphaning the
+// invite (once paid, left_at is set and the invite can never be answered,
+// see the SQL migration's own comment for the full trace). Pending now
+// blocks exactly like accepted does, for as long as the request itself
+// remains unresolved.
 export function hasUnresolvedItemShare(participantIds: string[], requests: ItemShareRequest[]): boolean {
   const idSet = new Set(participantIds);
   return requests.some((request) => {
     if (request.status !== 'pending') return false;
     if (idSet.has(request.ordererParticipantId)) return true;
-    return request.invites.some((invite) => idSet.has(invite.inviteeParticipantId) && invite.status === 'accepted');
+    return request.invites.some(
+      (invite) => idSet.has(invite.inviteeParticipantId) && (invite.status === 'accepted' || invite.status === 'pending'),
+    );
   });
 }
 

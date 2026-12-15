@@ -169,6 +169,19 @@ Deno.serve(async (req) => {
   }
   const callerId = userData.user.id;
 
+  // Real gap found live (2026-12-14/15, follow-up to
+  // 20261214130000_item_share_pending_invite_blocks_payment.sql): that
+  // migration made has_unresolved_item_share block on a merely-PENDING
+  // invite, not only an accepted one — but expire_stale_item_share_requests
+  // (the function that actually turns a >1-minute-old pending invite into
+  // 'declined') only ever runs as an opportunistic sweep inside
+  // propose-item-share/respond-to-item-share. Neither payment function
+  // called it, so a forgotten invite nobody ever responds to — and nobody
+  // else happens to trigger that sweep for — would block this group's
+  // payment INDEFINITELY, not just for the one minute the name implies.
+  // Same sweep call as those two functions' own top-of-handler pattern.
+  await admin.rpc("expire_stale_item_share_requests");
+
   let rawBody: unknown;
   try {
     rawBody = await req.json();

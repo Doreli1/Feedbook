@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { RealtimeChannel } from '@supabase/supabase-js';
 import { supabase } from '../../lib/supabase';
+import { calibrateClockOffset, serverNowMs } from '../../lib/useCountdownSeconds';
 
 export interface ItemShareInvite {
   id: string;
@@ -96,9 +97,16 @@ export function useItemShares(sessionId: string | null, participantId: string | 
   // Ticks once a second purely to re-run applyEffectiveExpiry below against
   // the current wall clock — not tied to any actual data change, same
   // "force a recompute on a timer" shape as useCountdownSeconds' own tick.
-  const [nowTick, setNowTick] = useState(() => Date.now());
+  // Reads the SAME calibrated clock as useCountdownSeconds (2026-12-15, real
+  // bug found live: this hook's own raw Date.now() here, independent of the
+  // countdown digit's own clock-offset fix, meant an invite's card could
+  // still disappear — treated as locally expired — a few real seconds apart
+  // on two devices whose system clocks disagree, even once the DIGIT itself
+  // was already showing identically on both).
+  const [nowTick, setNowTick] = useState(() => serverNowMs());
   useEffect(() => {
-    const interval = setInterval(() => setNowTick(Date.now()), 1000);
+    void calibrateClockOffset().then(() => setNowTick(serverNowMs()));
+    const interval = setInterval(() => setNowTick(serverNowMs()), 1000);
     return () => clearInterval(interval);
   }, []);
 

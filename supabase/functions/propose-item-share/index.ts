@@ -194,9 +194,21 @@ Deno.serve(async (req) => {
     return errorResponse("ITEM_ALREADY_SHARED", "One or more selected items are already shared", 409);
   }
 
+  // Captured once and written explicitly to BOTH rows below (2026-12-15,
+  // real bug found live: the 60-second countdown shown to the orderer
+  // reads item_share_requests.created_at, while the one shown to each
+  // invitee reads item_share_invites.requested_at — two separate columns
+  // that, left to their own `default now()`, each get a DIFFERENT now()
+  // from two sequential INSERT statements, so the two sides were never
+  // actually counting down from the same instant). Same "one timestamp,
+  // written explicitly" shape link-personal-account-members already uses
+  // for pending_billing_request_at — that feature has no desync here only
+  // because both sides read the one column of the one row it updates.
+  const requestedAt = new Date().toISOString();
+
   const { data: newRequest, error: requestError } = await admin
     .from("item_share_requests")
-    .insert({ session_id: sessionId, orderer_participant_id: caller.id, status: "pending" })
+    .insert({ session_id: sessionId, orderer_participant_id: caller.id, status: "pending", created_at: requestedAt })
     .select("id")
     .single();
   if (requestError || !newRequest) {
@@ -214,7 +226,7 @@ Deno.serve(async (req) => {
 
   const { error: invitesInsertError } = await admin
     .from("item_share_invites")
-    .insert(dedupedInviteeIds.map((participantId) => ({ share_request_id: newRequest.id, invitee_participant_id: participantId, status: "pending" })));
+    .insert(dedupedInviteeIds.map((participantId) => ({ share_request_id: newRequest.id, invitee_participant_id: participantId, status: "pending", requested_at: requestedAt })));
   if (invitesInsertError) {
     console.error("propose-item-share: invites insert failed", invitesInsertError);
     return errorResponse("INTERNAL_ERROR", "Failed to invite the selected table members", 500);
