@@ -470,7 +470,16 @@ function ApprovedDashboard({
         />
       )}
 
-      {tab === 'service' && <ServiceScreen calls={waiterCalls} onResolve={resolveWaiterCall} onConfirmCashPayment={confirmCashPayment} />}
+      {tab === 'service' && (
+        <ServiceScreen
+          calls={waiterCalls}
+          restaurantId={restaurant.id}
+          restaurantName={restaurant.name}
+          restaurantAddress={restaurant.address ?? undefined}
+          onResolve={resolveWaiterCall}
+          onConfirmCashPayment={confirmCashPayment}
+        />
+      )}
 
       {tab === 'reviews' && <ReviewsScreen />}
 

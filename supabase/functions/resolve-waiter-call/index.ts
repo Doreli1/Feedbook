@@ -1,14 +1,19 @@
 // POST /functions/v1/resolve-waiter-call
 // API Specification §10.2 — Backend Schema §8.2-8.3, PRD §5.1.4
 //
-// Auth: Bearer token, caller must be an ACTIVE staff member with
-// role='waiter' for the restaurant this call belongs to — explicitly not
-// manager, not kitchen, not "any staff" (PRD §5.1.4: "לא לכל הצוות ולא רק
-// למנהל"). service_role bypasses RLS, so this check is explicit here,
-// mirroring invite-staff/index.ts's own role check (there: manager; here:
-// waiter). The matching RLS policy (waiter_resolve_own_restaurant_
-// waiter_calls, 20261011090000) enforces the same restriction for any
-// direct PostgREST call that bypasses this function.
+// Auth: Bearer token, caller must be an ACTIVE staff member with role
+// 'waiter' OR 'manager' for the restaurant this call belongs to (2026-12-19,
+// explicit user instruction — widened from the original waiter-only gate
+// from PRD §5.1.4: a restaurant manager/head of the waitstaff genuinely
+// resolves service calls too in practice, not just the literal 'waiter'
+// role). Same widening applied to confirm-cash-payment/index.ts's own
+// identical gate, and to get-waiter-call-amounts/index.ts's own read-only
+// gate. Still excludes 'kitchen' — unrelated to front-of-house service
+// calls. service_role bypasses RLS, so this check is explicit here. The
+// matching RLS policy (waiter_resolve_own_restaurant_waiter_calls,
+// 20261011090000) still only covers 'waiter' for any direct PostgREST call
+// that bypasses this function — a pre-existing, narrower-than-this-function
+// gap, out of scope here since this function is the sanctioned path.
 //
 // Sets status='resolved', resolved_at, resolved_by. Does NOT send the
 // diner-facing waiter_ack push notification the API Specification also
@@ -86,11 +91,11 @@ Deno.serve(async (req) => {
     .select("id")
     .eq("user_id", callerId)
     .eq("restaurant_id", restaurantId)
-    .eq("role", "waiter")
+    .in("role", ["waiter", "manager"])
     .eq("is_active", true)
     .maybeSingle();
   if (!callerStaffRow) {
-    return errorResponse("FORBIDDEN", "Only an active waiter on this restaurant can resolve a service call", 403);
+    return errorResponse("FORBIDDEN", "Only an active waiter or manager on this restaurant can resolve a service call", 403);
   }
 
   if (call.status === "resolved") {

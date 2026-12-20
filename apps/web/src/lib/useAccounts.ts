@@ -134,6 +134,56 @@ export interface AccountParticipant {
   // row yet (nothing paid) or it's still 'pending'; 'paid' once their share
   // is settled. Real for the bar too — see tipAmount's own comment above.
   paymentStatus: 'open' | 'paid';
+  // Cash verification procedure sync (2026-12-19, explicit user request) —
+  // only meaningful when paymentMethod is 'cash' (always false otherwise).
+  // A cash payment is collected (paymentStatus 'paid') the moment confirm-
+  // cash-payment runs, but that's a DIFFERENT fact from whether the physical
+  // cash was actually counted and verified against the real amount due — see
+  // 20261219100000_cash_payment_declarations.sql's own comment. True once
+  // this payment's own cash_payment_declarations row has payment_id set
+  // (confirm-cash-payment sets it together with finalized_at, atomically —
+  // see that function's own comment). AccountsScreen.tsx uses this to flip
+  // the "מזומן, לא מאומת" badges to a verified one, and to show "שולם, לא
+  // מאומת" instead of a plain "שולם" status while it's still false — a cash
+  // payment's own tipPaymentMethod is covered by the exact same flag too
+  // (confirm-cash-payment always collects the bill and any cash tip as one
+  // combined handoff, never two separate declarations).
+  cashVerified: boolean;
+  // Real feature (2026-12-20, explicit user report/request) — live example
+  // that prompted this: Uri (908070) showing ₪469 and Shimon (514473)
+  // showing ₪0 in the same session looked to the user like a calculation
+  // bug. It wasn't — session_participants.billed_to_participant_id joined
+  // Shimon to Uri's personal account under account_split_mode 'full', and
+  // the grouping math below (totalCost's own comment) correctly folded
+  // Shimon's bill into Uri's and zeroed Shimon's own. That real math was
+  // already right (fixed 2026-12-14) but gave staff no visual cue that a
+  // ₪0 row is an intentional shared-billing outcome, not a glitch — this
+  // field is that cue. 1 for a solo diner (the common case); the real
+  // group size (>= 2) for every member of a billed_to_participant_id group,
+  // regardless of split mode ('even' or 'full') or which member is the
+  // anchor — set in the SAME groupsByAnchorId loop that computes totalCost,
+  // from that same `members.length`. AccountsScreen.tsx shows a small
+  // "N סועדים" users-icon badge next to the account id whenever this is > 1.
+  groupMemberCount: number;
+  // Real feature (2026-12-20, explicit follow-up request) — the badge's
+  // tooltip must name WHY this participant's own amount is what it is, not
+  // just that a group exists: "Uri paid for Shimon's account", not a generic
+  // "accounts are grouped" line. Same 'even'/'full' meaning as
+  // session_participants.account_split_mode; null for a solo diner
+  // (groupMemberCount === 1 — these three fields always travel together).
+  groupSplitMode: 'even' | 'full' | null;
+  // True only for the one member whose totalCost absorbed everyone else's
+  // under 'full' mode (the group's anchor — the one whose own row holds the
+  // real split-mode choice, see splitMode's own comment below) — always
+  // false under 'even' mode, where nobody is "the payer". Lets the UI pick
+  // "you paid for X" vs "X paid for you" without re-deriving who's who from
+  // billed_to_participant_id itself.
+  isGroupPayer: boolean;
+  // Every OTHER member's own displayName (falling back to their account
+  // label when unresolved) joined for display — e.g. "אורי" — so the
+  // tooltip can read "X שילם עבורך" / "שילמת עבור X" / "מחולק שווה בשווה עם
+  // X" instead of naming no one. Empty string for a solo diner.
+  groupOtherMembersLabel: string;
   // Synthetic rows for every item this diner accepted into on someone
   // ELSE's order (2026-12-10) — see AcceptedSharedItem's own comment.
   acceptedSharedItems: AcceptedSharedItem[];
@@ -229,6 +279,16 @@ export interface AccountRow {
   // as "this much cash is guaranteed to be in the tip pool" — see
   // tipPaymentMethod's own comment for why that distinction matters.
   totalDeclaredCashTip: number;
+  // Cash verification procedure sync, row-level (2026-12-19, explicit user
+  // request) — true the moment ANY participant in this account has a cash
+  // tip (tipPaymentMethod === 'cash') that isn't yet verified (see
+  // AccountParticipant.cashVerified's own comment). AccountsScreen.tsx's
+  // master-row tip cell uses this to show "שולם, לא מאומת" instead of
+  // "מאומת" for the whole account the moment even one diner's cash tip
+  // still needs a staff member to run CashVerificationModal — mirrors the
+  // "at least one unverified ⇒ the whole row reads unverified" rule the
+  // user gave explicitly, rather than averaging/hiding a partial gap.
+  anyCashTipUnverified: boolean;
   // Credit/cash split of totalCost (2026-10-25, per explicit request) —
   // computed bottom-up same as paymentStatus: sum of each participant's own
   // totalCost, grouped by THEIR OWN paymentMethod (a per-diner fact, not a
@@ -237,6 +297,15 @@ export interface AccountRow {
   // Always 0/0 today for the same reason as totalTip.
   totalCredit: number;
   totalCash: number;
+  // Cash verification procedure sync, row-level, mirrors
+  // anyCashTipUnverified above but for the BILL itself rather than the tip
+  // (2026-12-19, explicit user request) — true the moment ANY participant
+  // in this account paid their own bill in cash (paymentMethod === 'cash')
+  // and that payment isn't yet verified (see AccountParticipant.cashVerified's
+  // own comment). AccountsScreen.tsx's master-row totalCash cell uses this to
+  // show "מאומת"/"לא מאומת" under ₪totalCash, same "at least one unverified
+  // ⇒ the whole row reads unverified" rule.
+  anyCashUnverified: boolean;
 }
 
 // Single source of truth for "is this account really done" (2026-11-04,
@@ -316,7 +385,15 @@ export function useAccounts(restaurantId: string | undefined) {
       await supabase.rpc('close_zero_balance_table_sessions', { p_restaurant_id: restaurantId });
     }
 
-    const [{ data }, { data: pendingRequests }, { data: paymentRows }, { data: zeroOrderBarSessions }, { data: allTableParticipants }, { data: itemShareRequests }] = await Promise.all([
+    const [
+      { data },
+      { data: pendingRequests },
+      { data: paymentRows },
+      { data: zeroOrderBarSessions },
+      { data: allTableParticipants },
+      { data: itemShareRequests },
+      { data: cashDeclarations },
+    ] = await Promise.all([
       supabase
         .from('order_items')
         .select(
@@ -333,11 +410,12 @@ export function useAccounts(restaurantId: string | undefined) {
       supabase
         .from('payments')
         .select(
-          'session_id, payment_method, payment_participant_shares(participant_id, tip_amount, tip_payment_method, status), table_sessions!inner(restaurant_id)',
+          'id, session_id, payment_method, payment_participant_shares(participant_id, tip_amount, tip_payment_method, status), table_sessions!inner(restaurant_id)',
         )
         .eq('table_sessions.restaurant_id', restaurantId)
         .returns<
           {
+            id: string;
             session_id: string;
             payment_method: string | null;
             payment_participant_shares: {
@@ -436,6 +514,18 @@ export function useAccounts(restaurantId: string | undefined) {
         )
         .eq('table_sessions.restaurant_id', restaurantId)
         .returns<ItemShareRequestRow[]>(),
+      // Cash verification procedure sync (2026-12-19, explicit user request)
+      // — see AccountParticipant.cashVerified's own comment below for the
+      // full story. A declaration only ever gets payment_id set at the same
+      // moment it's finalized (confirm-cash-payment's own declaration-
+      // finalize update sets both together) — so payment_id not null is
+      // exactly "this cash payment's physical count was verified".
+      supabase
+        .from('cash_payment_declarations')
+        .select('payment_id')
+        .eq('restaurant_id', restaurantId)
+        .not('payment_id', 'is', null)
+        .returns<{ payment_id: string | null }[]>(),
     ]);
 
     const pendingByItemId = new Map((pendingRequests ?? []).map((r) => [r.order_item_id, r.id]));
@@ -445,11 +535,16 @@ export function useAccounts(restaurantId: string | undefined) {
     const tipPaymentMethodByParticipantId = new Map<string, 'cash' | 'card' | null>();
     const paymentMethodByParticipantId = new Map<string, 'credit_card' | 'cash' | null>();
     const paymentStatusByParticipantId = new Map<string, 'open' | 'paid'>();
+    // Cash verification procedure sync (2026-12-19) — see
+    // AccountParticipant.cashVerified's own comment below.
+    const verifiedPaymentIds = new Set((cashDeclarations ?? []).map((d) => d.payment_id).filter((id): id is string => id !== null));
+    const cashVerifiedByParticipantId = new Map<string, boolean>();
     // Diner name column (2026-12-10) — participantKey -> user_id, resolved
     // to a real display_name in one batched RPC call once every row has
     // been processed (see get_participant_display_names's own call below).
     const userIdByParticipantKey = new Map<string, string>();
     for (const p of paymentRows ?? []) {
+      const isVerifiedCashPayment = p.payment_method === 'cash' && verifiedPaymentIds.has(p.id);
       for (const share of p.payment_participant_shares ?? []) {
         totalTipBySessionId.set(p.session_id, (totalTipBySessionId.get(p.session_id) ?? 0) + Number(share.tip_amount));
         tipByParticipantId.set(share.participant_id, (tipByParticipantId.get(share.participant_id) ?? 0) + Number(share.tip_amount));
@@ -459,6 +554,7 @@ export function useAccounts(restaurantId: string | undefined) {
         }
         paymentMethodByParticipantId.set(share.participant_id, p.payment_method as 'credit_card' | 'cash' | null);
         paymentStatusByParticipantId.set(share.participant_id, share.status === 'paid' ? 'paid' : 'open');
+        cashVerifiedByParticipantId.set(share.participant_id, isVerifiedCashPayment);
       }
     }
     // Real bug found live (2026-11-21, general account #635287): a diner
@@ -519,6 +615,10 @@ export function useAccounts(restaurantId: string | undefined) {
           cancelledCount: 0,
           totalTip: totalTipBySessionId.get(session.id) ?? 0,
           totalDeclaredCashTip: totalDeclaredCashTipBySessionId.get(session.id) ?? 0,
+          // Recomputed below from the final participants list, same as
+          // totalCredit/totalCash above — this starting value is never read.
+          anyCashTipUnverified: false,
+          anyCashUnverified: false,
         };
         bySession.set(session.id, sessionRow);
       }
@@ -549,6 +649,7 @@ export function useAccounts(restaurantId: string | undefined) {
         const tipPaymentMethod = !realParticipantId ? null : (tipPaymentMethodByParticipantId.get(realParticipantId) ?? null);
         const paymentMethod = !realParticipantId ? null : (paymentMethodByParticipantId.get(realParticipantId) ?? null);
         const paymentStatus = resolvedPaymentStatus(realParticipantId);
+        const cashVerified = !realParticipantId ? false : (cashVerifiedByParticipantId.get(realParticipantId) ?? false);
         if (order.session_participants?.user_id) userIdByParticipantKey.set(participantKey, order.session_participants.user_id);
         participant = {
           participantId: participantKey,
@@ -560,6 +661,16 @@ export function useAccounts(restaurantId: string | undefined) {
           tipPaymentMethod,
           paymentMethod,
           paymentStatus,
+          cashVerified,
+          // Overwritten with the real group size/split-mode/other-members
+          // label below (groupsByAnchorId) once every participant row for
+          // this session exists — these starting values are never read for
+          // a table; a bar order never enters that loop at all (isBar is
+          // skipped there), so they're the real, final values there.
+          groupMemberCount: 1,
+          groupSplitMode: null,
+          isGroupPayer: false,
+          groupOtherMembersLabel: '',
           acceptedSharedItems: [],
         };
         sessionRow.participants.push(participant);
@@ -622,8 +733,10 @@ export function useAccounts(restaurantId: string | undefined) {
         cancelledCount: 0,
         totalTip: 0,
         totalDeclaredCashTip: 0,
+        anyCashTipUnverified: false,
         totalCredit: 0,
         totalCash: 0,
+        anyCashUnverified: false,
       });
     }
 
@@ -660,6 +773,13 @@ export function useAccounts(restaurantId: string | undefined) {
         tipPaymentMethod: tipPaymentMethodByParticipantId.get(sp.id) ?? null,
         paymentMethod: paymentMethodByParticipantId.get(sp.id) ?? null,
         paymentStatus: resolvedPaymentStatus(sp.id),
+        cashVerified: cashVerifiedByParticipantId.get(sp.id) ?? false,
+        // Recomputed below from the final participants list, same as
+        // totalCost — these starting values are never read.
+        groupMemberCount: 1,
+        groupSplitMode: null,
+        isGroupPayer: false,
+        groupOtherMembersLabel: '',
         acceptedSharedItems: [],
       });
     }
@@ -797,6 +917,12 @@ export function useAccounts(restaurantId: string | undefined) {
         // anyone else either) — leave their already-correct raw totalCost
         // untouched, same as the common case has always behaved.
         if (members.length <= 1) continue;
+        // groupMemberCount (2026-12-20) — real group size for every member,
+        // regardless of split mode or which one is the anchor; drives the
+        // "N סועדים" users-icon badge on the account id (AccountsScreen.tsx)
+        // that tells staff a ₪0 or merged total here is a real shared-
+        // billing outcome, not a miscalculation.
+        for (const member of members) member.groupMemberCount = members.length;
         const locked = (id: string) => lockedAmountByParticipantId.get(id) ?? 0;
         const combinedPoolable = members.reduce((sum, m) => sum + (m.totalCost - locked(m.participantId)), 0);
         const combinedLocked = members.reduce((sum, m) => sum + locked(m.participantId), 0);
@@ -805,6 +931,20 @@ export function useAccounts(restaurantId: string | undefined) {
         // see that migration's own comment) — defaults to 'even', same
         // default the mobile client and the DB column itself both use.
         const splitMode = splitModeByParticipantId.get(anchorId) ?? 'even';
+        // groupSplitMode/isGroupPayer/groupOtherMembersLabel (2026-12-20,
+        // explicit follow-up request) — lets the tooltip name WHY, not just
+        // THAT: "X שילם עבורך" for a 'full'-mode dependent, "שילמת עבור X"
+        // for the anchor, "מחולק שווה בשווה עם X" under 'even'. Falls back to
+        // the raw displayNumber when displayName hasn't resolved (same
+        // fallback AccountsScreen.tsx's own name column already uses).
+        for (const member of members) {
+          member.groupSplitMode = splitMode;
+          member.isGroupPayer = splitMode === 'full' && member.participantId === anchorId;
+          member.groupOtherMembersLabel = members
+            .filter((other) => other.participantId !== member.participantId)
+            .map((other) => other.displayName ?? other.displayNumber)
+            .join(', ');
+        }
         if (splitMode === 'full') {
           // Mirrors confirm-card-payment's own 'full' branch exactly: the
           // owner's real charge is the combined subtotal (everyone's
@@ -894,6 +1034,11 @@ export function useAccounts(restaurantId: string | undefined) {
       for (const participant of sessionRow.participants) {
         if (participant.paymentMethod === 'credit_card') sessionRow.totalCredit += participant.totalCost;
         else if (participant.paymentMethod === 'cash') sessionRow.totalCash += participant.totalCost;
+        // At least one unverified cash tip/bill ⇒ the whole row reads
+        // unverified (2026-12-19, explicit user rule) — never averaged/
+        // hidden away.
+        if (participant.tipPaymentMethod === 'cash' && !participant.cashVerified) sessionRow.anyCashTipUnverified = true;
+        if (participant.paymentMethod === 'cash' && !participant.cashVerified) sessionRow.anyCashUnverified = true;
       }
     }
 
@@ -960,6 +1105,11 @@ export function useAccounts(restaurantId: string | undefined) {
         .on('postgres_changes', { event: '*', schema: 'public', table: 'order_item_modifiers' }, () => void refresh())
         .on('postgres_changes', { event: '*', schema: 'public', table: 'payment_participant_shares' }, () => void refresh())
         .on('postgres_changes', { event: '*', schema: 'public', table: 'session_participants' }, () => void refresh())
+        // Cash verification procedure sync (2026-12-19) — a staff member
+        // finalizing CashVerificationModal updates this table, not
+        // payment_participant_shares, so without this the "מזומן, לא מאומת"
+        // badges would only flip on the next 15s poll instead of live.
+        .on('postgres_changes', { event: '*', schema: 'public', table: 'cash_payment_declarations' }, () => void refresh())
         .subscribe((status, err) => {
           if (status === 'SUBSCRIBED') {
             void refresh();

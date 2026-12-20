@@ -271,6 +271,17 @@ otp_expiry = 3600
 subject = "Reset your password"
 content_path = "./supabase/templates/recovery.html"
 
+# Reused by send-cash-verification-code (2026-12-19, real feature) via
+# supabase.auth.signInWithOtp({ email, options: { shouldCreateUser: false } })
+# — the generic "magic link" email type, repurposed here purely for its
+# {{ .Token }} one-time code; nothing ever follows the ConfirmationURL link
+# this template could also show, since both the send and verify steps run
+# server-side in a throwaway Supabase client that's discarded at the end of
+# the request (see that function's own comment for why).
+[auth.email.template.magic_link]
+subject = "Cash payment verification code"
+content_path = "./supabase/templates/cash_verification.html"
+
 # Uncomment to customize notification email template
 # [auth.email.notification.password_changed]
 # enabled = true

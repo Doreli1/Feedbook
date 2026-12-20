@@ -105,6 +105,80 @@ export type Database = {
           },
         ]
       }
+      cash_payment_declarations: {
+        Row: {
+          bill_bills_amount: number | null
+          bill_coins_amount: number | null
+          created_at: string
+          finalized_at: string | null
+          id: string
+          payment_id: string | null
+          restaurant_id: string
+          tip_bills_amount: number | null
+          tip_coins_amount: number | null
+          verified_at: string
+          verified_staff_id: string
+          waiter_call_id: string
+        }
+        Insert: {
+          bill_bills_amount?: number | null
+          bill_coins_amount?: number | null
+          created_at?: string
+          finalized_at?: string | null
+          id?: string
+          payment_id?: string | null
+          restaurant_id: string
+          tip_bills_amount?: number | null
+          tip_coins_amount?: number | null
+          verified_at?: string
+          verified_staff_id: string
+          waiter_call_id: string
+        }
+        Update: {
+          bill_bills_amount?: number | null
+          bill_coins_amount?: number | null
+          created_at?: string
+          finalized_at?: string | null
+          id?: string
+          payment_id?: string | null
+          restaurant_id?: string
+          tip_bills_amount?: number | null
+          tip_coins_amount?: number | null
+          verified_at?: string
+          verified_staff_id?: string
+          waiter_call_id?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "cash_payment_declarations_payment_id_fkey"
+            columns: ["payment_id"]
+            isOneToOne: false
+            referencedRelation: "payments"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "cash_payment_declarations_restaurant_id_fkey"
+            columns: ["restaurant_id"]
+            isOneToOne: false
+            referencedRelation: "restaurants"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "cash_payment_declarations_verified_staff_id_fkey"
+            columns: ["verified_staff_id"]
+            isOneToOne: false
+            referencedRelation: "staff"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "cash_payment_declarations_waiter_call_id_fkey"
+            columns: ["waiter_call_id"]
+            isOneToOne: false
+            referencedRelation: "waiter_calls"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
       consents: {
         Row: {
           consent_type: string
@@ -2111,6 +2185,22 @@ export type Database = {
       }
       expire_stale_billing_requests: { Args: never; Returns: undefined }
       expire_stale_item_share_requests: { Args: never; Returns: undefined }
+      find_active_staff_by_email: {
+        Args: { p_email: string; p_restaurant_id: string }
+        Returns: {
+          first_name: string
+          last_name: string
+          staff_id: string
+        }[]
+      }
+      find_active_staff_by_user_id: {
+        Args: { p_restaurant_id: string; p_user_id: string }
+        Returns: {
+          first_name: string
+          last_name: string
+          staff_id: string
+        }[]
+      }
       get_dish_critical_stock_status: {
         Args: { p_restaurant_id: string }
         Returns: {

@@ -1,10 +1,14 @@
 // POST /functions/v1/confirm-cash-payment
 // 2026-11-08, real feature — see 20261108100000_cash_payment_confirmation.sql
 //
-// Auth: an ACTIVE staff member with role='waiter' for the restaurant this
-// call belongs to — same restriction, same reasoning, as
-// resolve-waiter-call/index.ts (PRD §5.1.4: the waiter who actually
-// approaches the table and takes the cash, not "any staff").
+// Auth: an ACTIVE staff member with role 'waiter' OR 'manager' for the
+// restaurant this call belongs to (2026-12-19, explicit user instruction —
+// widened from the original waiter-only gate from PRD §5.1.4: a restaurant
+// manager/head of the waitstaff genuinely does confirm cash payments too in
+// practice, not just the literal "waiter" role). Same widening applied to
+// resolve-waiter-call/index.ts's own identical gate, and to
+// get-waiter-call-amounts/index.ts's own read-only gate. Still excludes
+// 'kitchen' — unrelated to front-of-house cash handling.
 //
 // Combined personal-account billing (2026-12-08, real bug found while
 // building "split this item with table-mates" Phase 2 — this function had
@@ -37,18 +41,40 @@
 //
 // The real settlement amount is computed server-side via
 // calculate_participant_amount_components — never trusted from the
-// client (there is no client input here regardless). A diner-chosen tip is
-// NOT carried through from the bill-summary screen into this settlement
-// amount: there is no persisted server-side record of that in-progress UI
-// choice by the time a waiter actually confirms (it could change on the
-// diner's screen in the meantime), so it stays 0 for every member here
-// rather than trusting a stale or re-fetched client value for real money —
-// an honest, documented gap, not a silent rounding error, unchanged by the
-// group-settlement fix above.
+// client (there is no client input here regardless).
+//
+// Cash tip (2026-12-15, real gap found live — see
+// 20261215130000_cash_payment_tip_capture.sql): a diner-chosen tip used to
+// be dropped entirely the moment a waiter confirmed a cash payment —
+// tip_amount was hardcoded to 0 for every row, because this function had
+// no server-side record of the diner's in-progress UI choice by the time a
+// waiter actually confirms. call-waiter now persists that choice
+// (cash_tip_percent/cash_tip_amount) onto the waiter_calls row itself at
+// the moment the diner files the request, so it survives until this
+// function runs — read below and used the exact same per-member math as
+// confirm-card-payment's own tipByParticipantId (see that file's own
+// comment for the full reasoning: a PERCENT tip scales each member's OWN
+// pre-tip amount; a CUSTOM flat ₪ figure is one group-level number, split
+// evenly in 'even' mode or paid in full by the anchor in 'full' mode).
 //
 // receipt_number is a random placeholder standing in for a real invoice
 // number from an actual clearing/payment-gateway integration (Stage 6) —
 // there is no such system yet.
+//
+// Cash verification procedure, phase 1 (2026-12-19, real feature — see
+// 20261219100000_cash_payment_declarations.sql's own comment for the full
+// story): the body now REQUIRES declaration_id plus a coins/notes breakdown
+// for both the bill and the tip. declaration_id comes from
+// verify-cash-verification-code, which already proved — via a one-time
+// email code, independent of whoever is logged into this browser session —
+// which specific staff member physically counted this cash. This function
+// re-validates that declaration (exists, belongs to THIS call, not already
+// used, not stale) and that the submitted coins+notes actually sum to the
+// real server-computed bill/tip totals, before ever touching payments —
+// never trusting the client's own arithmetic, same rule as every other
+// money path here. This is accountability ON TOP OF the existing waiter/
+// manager auth gate above, not a replacement for it — the two are
+// deliberately independent (see the migration's own comment).
 
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2.112.4";
 
@@ -71,6 +97,14 @@ function errorResponse(code: string, message: string, status: number) {
 
 function generatePlaceholderReceiptNumber(): string {
   return String(Math.floor(100000 + Math.random() * 900000));
+}
+
+// Mirrors confirm-card-payment's own roundTipAmount exactly (2026-12-15) —
+// a percent-based tip is a whole number, standard round-half-up, except an
+// exact half-shekel which stays as-is.
+function roundTipAmount(raw: number): number {
+  const cents = Math.round(raw * 100);
+  return cents % 100 === 50 ? cents / 100 : Math.round(raw);
 }
 
 interface GroupMember {
@@ -155,14 +189,41 @@ Deno.serve(async (req) => {
   } catch {
     return errorResponse("MISSING_REQUIRED_FIELD", "Request body must be valid JSON", 400);
   }
-  const waiterCallId = (rawBody as Record<string, unknown>)?.waiter_call_id;
+  const body = rawBody as Record<string, unknown>;
+  const waiterCallId = body?.waiter_call_id;
   if (typeof waiterCallId !== "string" || waiterCallId === "") {
     return errorResponse("MISSING_REQUIRED_FIELD", "Missing or invalid field: waiter_call_id", 400);
   }
+  const declarationId = body?.declaration_id;
+  if (typeof declarationId !== "string" || declarationId === "") {
+    return errorResponse("MISSING_REQUIRED_FIELD", "Missing or invalid field: declaration_id", 400);
+  }
+  const billCoinsAmountRaw = body?.bill_coins_amount;
+  const billBillsAmountRaw = body?.bill_bills_amount;
+  const tipCoinsAmountRaw = body?.tip_coins_amount;
+  const tipBillsAmountRaw = body?.tip_bills_amount;
+  if (typeof billCoinsAmountRaw !== "number" || !Number.isFinite(billCoinsAmountRaw) || billCoinsAmountRaw < 0) {
+    return errorResponse("MISSING_REQUIRED_FIELD", "Missing or invalid field: bill_coins_amount", 400);
+  }
+  if (typeof billBillsAmountRaw !== "number" || !Number.isFinite(billBillsAmountRaw) || billBillsAmountRaw < 0) {
+    return errorResponse("MISSING_REQUIRED_FIELD", "Missing or invalid field: bill_bills_amount", 400);
+  }
+  if (typeof tipCoinsAmountRaw !== "number" || !Number.isFinite(tipCoinsAmountRaw) || tipCoinsAmountRaw < 0) {
+    return errorResponse("MISSING_REQUIRED_FIELD", "Missing or invalid field: tip_coins_amount", 400);
+  }
+  if (typeof tipBillsAmountRaw !== "number" || !Number.isFinite(tipBillsAmountRaw) || tipBillsAmountRaw < 0) {
+    return errorResponse("MISSING_REQUIRED_FIELD", "Missing or invalid field: tip_bills_amount", 400);
+  }
+  const billCoinsAmount = billCoinsAmountRaw;
+  const billBillsAmount = billBillsAmountRaw;
+  const tipCoinsAmount = tipCoinsAmountRaw;
+  const tipBillsAmount = tipBillsAmountRaw;
 
   const { data: call, error: callError } = await admin
     .from("waiter_calls")
-    .select("id, status, call_type, cash_payment_participant_id, session_id, table_sessions!inner(restaurant_id, table_id, tables(table_type))")
+    .select(
+      "id, status, call_type, cash_payment_participant_id, cash_tip_percent, cash_tip_amount, session_id, table_sessions!inner(restaurant_id, table_id, tables(table_type))",
+    )
     .eq("id", waiterCallId)
     .maybeSingle();
   if (callError || !call) {
@@ -177,11 +238,11 @@ Deno.serve(async (req) => {
     .select("id")
     .eq("user_id", callerId)
     .eq("restaurant_id", restaurantId)
-    .eq("role", "waiter")
+    .in("role", ["waiter", "manager"])
     .eq("is_active", true)
     .maybeSingle();
   if (!callerStaffRow) {
-    return errorResponse("FORBIDDEN", "Only an active waiter on this restaurant can confirm a cash payment", 403);
+    return errorResponse("FORBIDDEN", "Only an active waiter or manager on this restaurant can confirm a cash payment", 403);
   }
 
   if (call.call_type !== "cash_payment" || !call.cash_payment_participant_id) {
@@ -258,6 +319,21 @@ Deno.serve(async (req) => {
     return errorResponse("INTERNAL_ERROR", "Failed to check for an existing payment", 500);
   }
   if (existingPaidShares && existingPaidShares.length > 0) {
+    // Real gap found live (2026-12-19, screenshot report) — before
+    // call-waiter's own new guard (20261215130000_cash_payment_tip_capture's
+    // follow-up fix) existed, the SAME account could end up with two open
+    // cash_payment calls; confirming one correctly settles the whole group,
+    // but confirming the LEFTOVER duplicate afterward used to just error
+    // out right here and leave it stuck 'open' forever — nothing else in
+    // this app can ever resolve a cash_payment call except this very
+    // function. Resolved here too instead: there's genuinely nothing left
+    // to collect, so this call is done either way. Still reports
+    // ALREADY_PAID below so the waiter isn't told a second real payment
+    // just happened.
+    await admin
+      .from("waiter_calls")
+      .update({ status: "resolved", resolved_at: new Date().toISOString(), resolved_by: callerStaffRow.id })
+      .eq("id", waiterCallId);
     return errorResponse("ALREADY_PAID", "This account has already been paid", 409);
   }
 
@@ -277,6 +353,72 @@ Deno.serve(async (req) => {
   const combinedPoolable = Array.from(componentsByParticipantId.values()).reduce((sum, c) => sum + c.poolable, 0);
   const combinedLocked = Array.from(componentsByParticipantId.values()).reduce((sum, c) => sum + c.locked, 0);
   const combinedSubtotal = combinedPoolable + combinedLocked;
+  const perSharePoolable = combinedPoolable / allMembers.length;
+
+  // Real per-member tip (2026-12-15) — same shape as confirm-card-payment's
+  // own preTipAmountByParticipantId/tipByParticipantId (see that file's own
+  // comment for the full reasoning). anchorParticipant stands in for that
+  // function's "caller": the one whose own percent-based tip is the only
+  // one that counts under 'full' mode, and who alone covers a flat CUSTOM
+  // amount under 'full' mode.
+  const preTipAmountByParticipantId = new Map<string, number>();
+  for (const member of allMembers) {
+    const isAnchor = member.id === anchorParticipant.id;
+    const memberLocked = componentsByParticipantId.get(member.id)?.locked ?? 0;
+    const preTip = splitMode === "full" ? (isAnchor ? combinedSubtotal : (componentsByParticipantId.get(member.id)?.poolable ?? 0) + memberLocked) : perSharePoolable + memberLocked;
+    preTipAmountByParticipantId.set(member.id, preTip);
+  }
+  const tipPercent = typeof call.cash_tip_percent === "number" ? call.cash_tip_percent : null;
+  const flatTipAmount = typeof call.cash_tip_amount === "number" ? call.cash_tip_amount : 0;
+  const tipByParticipantId = new Map<string, number>();
+  if (tipPercent !== null) {
+    for (const member of allMembers) {
+      const owesTip = splitMode !== "full" || member.id === anchorParticipant.id;
+      tipByParticipantId.set(member.id, owesTip ? roundTipAmount(preTipAmountByParticipantId.get(member.id)! * (tipPercent / 100)) : 0);
+    }
+  } else if (flatTipAmount > 0) {
+    if (splitMode === "full") {
+      for (const member of allMembers) tipByParticipantId.set(member.id, member.id === anchorParticipant.id ? flatTipAmount : 0);
+    } else {
+      const perShareTip = flatTipAmount / allMembers.length;
+      for (const member of allMembers) tipByParticipantId.set(member.id, perShareTip);
+    }
+  } else {
+    for (const member of allMembers) tipByParticipantId.set(member.id, 0);
+  }
+  const totalTipAmount = Array.from(tipByParticipantId.values()).reduce((sum, t) => sum + t, 0);
+
+  // Cash verification procedure, phase 1 (2026-12-19) — see this function's
+  // own header comment. Re-validated here, AFTER the real amounts are known
+  // server-side, never before: the declaration only proves WHO counted the
+  // cash, not that what they counted matches reality.
+  const { data: declaration, error: declarationError } = await admin
+    .from("cash_payment_declarations")
+    .select("id, waiter_call_id, verified_at, finalized_at")
+    .eq("id", declarationId)
+    .maybeSingle();
+  if (declarationError || !declaration) {
+    return errorResponse("DECLARATION_NOT_FOUND", "The cash-verification declaration was not found", 404);
+  }
+  if (declaration.waiter_call_id !== waiterCallId) {
+    return errorResponse("DECLARATION_NOT_FOUND", "This declaration does not belong to this call", 404);
+  }
+  if (declaration.finalized_at !== null) {
+    return errorResponse("DECLARATION_ALREADY_USED", "This declaration has already been used to confirm a payment", 409);
+  }
+  const DECLARATION_VALIDITY_MINUTES = 30;
+  const declarationAgeMinutes = (Date.now() - new Date(declaration.verified_at).getTime()) / 60000;
+  if (declarationAgeMinutes > DECLARATION_VALIDITY_MINUTES) {
+    return errorResponse("DECLARATION_EXPIRED", "This verification has expired — please verify identity again", 409);
+  }
+  // Small epsilon for float safety — never exact equality on money math.
+  const AMOUNT_EPSILON = 0.005;
+  if (Math.abs(billCoinsAmount + billBillsAmount - combinedSubtotal) > AMOUNT_EPSILON) {
+    return errorResponse("DECLARATION_AMOUNT_MISMATCH", "Coins + notes for the bill do not add up to the real amount due", 409);
+  }
+  if (Math.abs(tipCoinsAmount + tipBillsAmount - totalTipAmount) > AMOUNT_EPSILON) {
+    return errorResponse("DECLARATION_AMOUNT_MISMATCH", "Coins + notes for the tip do not add up to the real tip amount", 409);
+  }
 
   const receiptNumber = generatePlaceholderReceiptNumber();
   const nowIso = new Date().toISOString();
@@ -286,7 +428,12 @@ Deno.serve(async (req) => {
     .insert({
       session_id: call.session_id,
       split_type: "even",
-      total_amount: combinedSubtotal,
+      // Real total cash collected (2026-12-15) — food/drink subtotal AND
+      // the tip, since both ride the exact same cash handoff here (unlike
+      // confirm-card-payment, there is no tipGivenInCash split to carve
+      // out: this whole function only ever runs because everything is
+      // being paid in cash).
+      total_amount: combinedSubtotal + totalTipAmount,
       service_fee: 0,
       status: "completed",
       payment_method: "cash",
@@ -300,14 +447,34 @@ Deno.serve(async (req) => {
     return errorResponse("INTERNAL_ERROR", "Failed to record the payment", 500);
   }
 
+  // Finalizes the declaration now that the real payment it was validated
+  // against actually exists — logged, not surfaced as a failure, since the
+  // payment itself already succeeded (same "don't fail the whole request
+  // over a secondary write" posture as the notification insert below).
+  const { error: declarationFinalizeError } = await admin
+    .from("cash_payment_declarations")
+    .update({
+      bill_coins_amount: billCoinsAmount,
+      bill_bills_amount: billBillsAmount,
+      tip_coins_amount: tipCoinsAmount,
+      tip_bills_amount: tipBillsAmount,
+      payment_id: payment.id,
+      finalized_at: nowIso,
+    })
+    .eq("id", declarationId);
+  if (declarationFinalizeError) {
+    console.error("confirm-cash-payment: declaration finalize failed", declarationFinalizeError);
+  }
+
   // One share per group member (just the anchor in the common solo case).
-  // tip_amount stays 0 for every row — unrelated, pre-existing, documented
-  // limitation of cash payment (see this file's own header comment), not
-  // touched by the group-settlement fix.
-  const perSharePoolable = combinedPoolable / allMembers.length;
+  // tip_amount is now the real per-member figure computed above (2026-12-15
+  // fix) — amount_due/amount_paid stay food-only unconditionally, same
+  // "never derived from another column" rule confirm-card-payment's own
+  // shareRows already follows (see that file's own comment).
   const shareRows = allMembers.map((member) => {
     const isAnchor = member.id === anchorParticipant.id;
     const memberLocked = componentsByParticipantId.get(member.id)?.locked ?? 0;
+    const memberTip = tipByParticipantId.get(member.id) ?? 0;
     if (splitMode === "full") {
       if (!isAnchor) {
         return {
@@ -317,7 +484,8 @@ Deno.serve(async (req) => {
           amount_paid: 0,
           status: "paid",
           paid_at: nowIso,
-          tip_amount: 0,
+          tip_amount: memberTip,
+          tip_payment_method: memberTip > 0 ? "cash" : null,
         };
       }
       return {
@@ -327,7 +495,8 @@ Deno.serve(async (req) => {
         amount_paid: combinedSubtotal,
         status: "paid",
         paid_at: nowIso,
-        tip_amount: 0,
+        tip_amount: memberTip,
+        tip_payment_method: memberTip > 0 ? "cash" : null,
       };
     }
     const amount = perSharePoolable + memberLocked;
@@ -338,7 +507,8 @@ Deno.serve(async (req) => {
       amount_paid: amount,
       status: "paid",
       paid_at: nowIso,
-      tip_amount: 0,
+      tip_amount: memberTip,
+      tip_payment_method: memberTip > 0 ? "cash" : null,
     };
   });
 
@@ -365,6 +535,26 @@ Deno.serve(async (req) => {
   if (resolveError) {
     console.error("confirm-cash-payment: waiter_calls resolve failed", resolveError);
     return errorResponse("INTERNAL_ERROR", "Payment was recorded, but failed to resolve the call", 500);
+  }
+
+  // Real gap found live (2026-12-19, follow-up to the ALREADY_PAID
+  // auto-resolve above) — that fix only cleans up a leftover duplicate
+  // WHEN SOMEONE ACTUALLY TRIES TO CONFIRM IT. A stale sibling cash_payment
+  // call that nobody ever clicks on (e.g. a pre-existing duplicate filed
+  // before call-waiter's own duplicate guard existed) stayed open forever
+  // even after this very payment settled the whole account. Proactively
+  // resolve every OTHER still-open cash_payment call for this same account
+  // right now, since there is genuinely nothing left to collect on any of
+  // them either.
+  const { error: siblingResolveError } = await admin
+    .from("waiter_calls")
+    .update({ status: "resolved", resolved_at: nowIso, resolved_by: callerStaffRow.id })
+    .eq("call_type", "cash_payment")
+    .eq("cash_payment_participant_id", anchorParticipant.id)
+    .neq("id", waiterCallId)
+    .neq("status", "resolved");
+  if (siblingResolveError) {
+    console.error("confirm-cash-payment: failed to resolve sibling duplicate calls", siblingResolveError);
   }
 
   // Closes the GENERAL account too, once every real sub-account on it is
@@ -446,5 +636,5 @@ Deno.serve(async (req) => {
     }
   }
 
-  return jsonResponse({ receipt_number: receiptNumber, amount: combinedSubtotal }, 200);
+  return jsonResponse({ receipt_number: receiptNumber, amount: combinedSubtotal + totalTipAmount, general_amount: combinedSubtotal, tip_amount: totalTipAmount }, 200);
 });

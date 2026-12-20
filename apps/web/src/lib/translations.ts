@@ -300,6 +300,8 @@ const translations = {
     qrModalTitle: 'קודי QR להדפסה',
     qrModalSubtitle: 'הדפיסו ולמנו על השולחן הפיזי — כל קוד ייחודי לשולחן שלו',
     qrModalPrint: 'הדפסה',
+    qrCardScanInstruction: 'סרקו כדי להצטרף לשולחן',
+    qrCardDownloadAppNote: 'אין לכם את האפליקציה? הורידו אותה לפני הסריקה:',
     tableSkip: 'דלג/י בינתיים',
     tableNumberLabel: 'שולחן',
     tableCapacityLabel: 'קיבולת',
@@ -316,6 +318,10 @@ const translations = {
     tableTypeFamilyExtended: 'משפחתי מורחב',
     tableTypeHigh: 'גבוה (בר)',
     tableTypeBar: 'בר משותף',
+    // Manually/custom-added tables (table_type null — see TableManagerForm's
+    // own groupPresetTables comment) have no preset — TableStatusBoard shows
+    // this label for them instead of leaving the type line blank.
+    tableTypeRegular: 'מותאם אישית',
     tableBarSeatCountLabel: 'מקומות ישיבה בבר (למידע בלבד)',
     tableBarAlreadyExists: 'כבר קיים בר משותף אחד במסעדה',
     // 2026-11-02 — a bar in the archive still blocks creating a new one
@@ -462,11 +468,36 @@ const translations = {
     accountsSessionClosed: 'שולם',
     accountsSessionPending: 'טרם שולם',
     accountsSessionNotYetPaid: 'טרם שולם',
+    // Cash verification procedure sync (2026-12-19, explicit user request) —
+    // a cash payment is genuinely collected (payment_participant_shares.
+    // status is 'paid') the moment confirm-cash-payment runs, but the
+    // physical cash itself isn't verified against the real amount due until
+    // a staff member separately completes the cash-verification modal (see
+    // CashVerificationModal.tsx) — participant.cashVerified reflects exactly
+    // that second step, independent of paymentStatus itself. Renders instead
+    // of accountsSessionClosed ("שולם") whenever paymentStatus is 'paid' but
+    // this gap still exists, so staff never reads a cash payment as fully
+    // reconciled before it actually is.
+    accountsSessionPaidCashUnverified: 'שולם, לא מאומת',
     accountsCancelledCountLabel: 'בוטלו',
     accountsParticipantOrdersTab: 'הזמנות',
     accountsEventJournalTab: 'יומן אירועים',
     accountsSubAccountLabel: 'חשבון אישי',
     accountsBarTicketLabel: 'כרטיס איסוף',
+    // Real feature (2026-12-20, explicit user report/request) — live example:
+    // Uri showed ₪469 and Shimon ₪0 in the same session, which looked to the
+    // user like a calculation bug. It wasn't (session_participants.
+    // billed_to_participant_id groups them, 'full' split mode folds Shimon's
+    // bill into Uri's) — this badge/tooltip is the visual cue that was
+    // missing, so staff never mistake a real shared-billing ₪0 for a glitch.
+    accountsGroupedAccountBadge: '{count} סועדים',
+    // Three variants (2026-12-20, explicit follow-up request) — the tooltip
+    // must name WHY this participant's own amount is what it is, not just
+    // that a group exists. {others} is a comma-joined list of names (see
+    // AccountParticipant.groupOtherMembersLabel's own comment).
+    accountsGroupedAccountPaidForYouTooltip: 'החשבון שולם על ידי {others}',
+    accountsGroupedAccountYouPaidTooltip: 'סכום זה כולל גם את החשבון של {others} — קובצו יחד לחיוב משותף אחד.',
+    accountsGroupedAccountEvenSplitTooltip: 'סכום זה מחולק שווה בשווה בחשבון משותף עם {others}.',
     accountsCancelItemTitle: 'ביטול מנה',
     accountsCancelReasonPlaceholder: 'סיבת הביטול...',
     accountsCancelItemConfirm: 'ביטול המנה',
@@ -480,9 +511,28 @@ const translations = {
     // cash: a real end-of-shift mismatch between what was declared and what
     // staff actually collected could otherwise look like unreported cash or
     // theft, when the diner may simply never have left it.
-    accountsCashTipUnconfirmedBadge: 'מזומן, לא מאומת',
+    // Badge text omits "מזומן" (2026-12-19, explicit user correction) — the
+    // payment-method column right next to it already says "מזומן"/"אשראי",
+    // so repeating it here was redundant.
+    accountsCashTipUnconfirmedBadge: 'לא מאומת',
     accountsCashTipUnconfirmedTooltip: 'הסועד הצהיר שיימסר טיפ זה במזומן בשולחן — לא אומת שהמזומן אכן ניתן.',
-    accountsDeclaredCashTipNote: 'מתוכם ₪{amount} הוצהרו במזומן ע"י סועדים, טרם אומתו',
+    accountsCashTotalUnconfirmedTooltip: 'סכום זה שולם במזומן — אין אפשרות טכנית לאמת שהמזומן אכן ניתן בפועל, מעבר לאישור איש הצוות.',
+    // Cash verification procedure sync (2026-12-19) — participant.cashVerified
+    // flips these badges from the "unconfirmed" ones above the moment a
+    // staff member completes CashVerificationModal for this payment (coins/
+    // notes breakdown matched the real amount due, under a one-time-code-
+    // verified identity). Same badge label for both the total and the tip
+    // column, same convention as the unconfirmed badge above.
+    accountsCashVerifiedBadge: 'מאומת',
+    accountsCashTotalVerifiedTooltip: 'סכום זה שולם במזומן ואומת מול הסכום לתשלום בפועל, בהליך אימות מזומן על ידי עובד מאומת.',
+    accountsCashTipVerifiedTooltip: 'טיפ זה ניתן במזומן ואומת מול הסכום שהוצהר, בהליך אימות מזומן על ידי עובד מאומת.',
+    // Replaced the old single-sentence note with a simpler labeled
+    // breakdown (2026-12-19, explicit user request) — same underlying
+    // totalDeclaredCashTip/totalTip split as before, just presented as
+    // "מזומן: X" / "אשראי: Y" plus a status pill (no "סטטוס:" label — removed
+    // same day, explicit user request).
+    accountsTipCashBreakdownLabel: 'מזומן',
+    accountsTipCreditBreakdownLabel: 'אשראי',
     accountsNoEventsYet: 'עדיין לא נרשמו אירועי תשלום לביקור זה.',
     accountsEventCharge: 'חיוב',
     accountsEventRefund: 'זיכוי',
@@ -559,6 +609,50 @@ const translations = {
     serviceConfirmCashPaymentAction: 'אשר קבלת תשלום',
     serviceConfirmCashPaymentFailed: 'רק איש צוות בתפקיד מלצר רשאי לאשר תשלום במזומן.',
     serviceOpenCallsHeading: 'קריאות פתוחות',
+    // Cash verification procedure, phase 1 (2026-12-19, real feature) — see
+    // 20261219100000_cash_payment_declarations.sql's own comment. Opens
+    // instead of confirming immediately: first identifies, via a one-time
+    // email code, which specific staff member is physically counting this
+    // cash, then collects a coins/notes breakdown for both the bill and the
+    // tip, validated against the real server-computed amounts.
+    cashVerificationModalTitle: 'אימות זהות ואישור תשלום במזומן',
+    cashVerificationEmailLabel: 'אימייל העובד',
+    cashVerificationEmailPlaceholder: 'you@example.com',
+    cashVerificationEmailInvalid: 'יש להזין כתובת אימייל תקינה',
+    cashVerificationSendCodeAction: 'שלח קוד',
+    cashVerificationSendingCode: 'שולח...',
+    cashVerificationCodeSentNote: 'קוד אימות בן 6 ספרות נשלח לכתובת האימייל',
+    cashVerificationCodeLabel: 'קוד אימות',
+    cashVerificationVerifyAction: 'אמת קוד',
+    cashVerificationVerifying: 'מאמת...',
+    cashVerificationResendAction: 'שלח קוד מחדש',
+    cashVerificationVerifiedStaffLabel: 'עובד מאמת',
+    cashVerificationBillAmountLabel: 'סכום חשבון',
+    cashVerificationTipAmountLabel: 'סכום טיפ',
+    cashVerificationCoinsLabel: 'מטבעות',
+    cashVerificationBillsLabel: 'שטרות',
+    cashVerificationMismatchError: 'סכום המטבעות והשטרות חייב להיות שווה לסכום הכולל',
+    cashVerificationConfirmAction: 'אשר תשלום',
+    cashVerificationConfirming: 'מאשר...',
+    cashVerificationCancelAction: 'ביטול',
+    cashVerificationStaffNotFoundError: 'לא נמצא עובד פעיל עם אימייל זה במסעדה',
+    cashVerificationInvalidCodeError: 'קוד האימות שגוי או שפג תוקפו',
+    cashVerificationSendCodeFailedError: 'שליחת קוד האימות נכשלה, נסו שוב',
+    cashVerificationNotPendingCallError: 'קריאה זו אינה בקשת תשלום במזומן פתוחה',
+    cashVerificationDeclarationExpiredError: 'תוקף האימות פג, יש לאמת שוב ולמלא את הפירוט מחדש',
+    cashVerificationGenericError: 'אירעה שגיאה, נסו שוב',
+    // Table columns (2026-12-15, real feature — splits the tip from the
+    // general bill, including for cash, since cash tips go into a separate
+    // tip box — see get-waiter-call-amounts/index.ts's own comment).
+    serviceColumnTable: 'שולחן',
+    serviceColumnDetails: 'פירוט',
+    serviceColumnElapsed: 'זמן',
+    serviceColumnGeneralAmount: 'חשבון כללי',
+    serviceColumnTipAmount: 'טיפ',
+    serviceColumnTotalAmount: 'סה"כ',
+    serviceColumnStatus: 'סטטוס',
+    serviceColumnAction: 'פעולה',
+    serviceAmountNotApplicable: '—',
     serviceHistoryHeading: 'היסטוריה',
     serviceHistoryEmpty: 'אין קריאות שטופלו היום.',
     serviceHistoryTableFilterLabel: 'סינון לפי מספר שולחן',
@@ -1112,6 +1206,8 @@ const translations = {
     qrModalTitle: 'QR codes to print',
     qrModalSubtitle: 'Print and laminate on the physical table — each code is unique to its own table',
     qrModalPrint: 'Print',
+    qrCardScanInstruction: 'Scan to join the table',
+    qrCardDownloadAppNote: "Don't have the app? Download it before scanning:",
     tableSkip: 'Skip for now',
     tableNumberLabel: 'Table',
     tableCapacityLabel: 'Capacity',
@@ -1128,6 +1224,7 @@ const translations = {
     tableTypeFamilyExtended: 'Extended family',
     tableTypeHigh: 'High (bar-height)',
     tableTypeBar: 'Shared bar',
+    tableTypeRegular: 'Custom',
     tableBarSeatCountLabel: 'Bar seats (informational only)',
     tableBarAlreadyExists: 'A shared bar already exists for this restaurant',
     tableBarArchivedExists: 'There is a bar in the archive — you can restore it below',
@@ -1247,20 +1344,30 @@ const translations = {
     accountsSessionClosed: 'Paid',
     accountsSessionPending: 'Not yet paid',
     accountsSessionNotYetPaid: 'Not yet paid',
+    accountsSessionPaidCashUnverified: 'Paid, unverified',
     accountsCancelledCountLabel: 'Cancelled',
     accountsParticipantOrdersTab: 'Orders',
     accountsEventJournalTab: 'Event journal',
     accountsSubAccountLabel: 'Personal account',
     accountsBarTicketLabel: 'Pickup ticket',
+    accountsGroupedAccountBadge: '{count} diners',
+    accountsGroupedAccountPaidForYouTooltip: 'The account was paid by {others}',
+    accountsGroupedAccountYouPaidTooltip: 'This amount also includes the account of {others} — grouped together under one shared bill.',
+    accountsGroupedAccountEvenSplitTooltip: 'This amount is split evenly on a shared bill with {others}.',
     accountsCancelItemTitle: 'Cancel dish',
     accountsCancelReasonPlaceholder: 'Reason for cancellation...',
     accountsCancelItemConfirm: 'Cancel dish',
     accountsPendingApprovalBadge: 'Pending approval',
     accountsApproveAction: 'Approve',
     accountsRejectAction: 'Reject',
-    accountsCashTipUnconfirmedBadge: 'Cash, unconfirmed',
+    accountsCashTipUnconfirmedBadge: 'Unconfirmed',
     accountsCashTipUnconfirmedTooltip: 'The diner declared this tip would be handed over in cash at the table — not confirmed that the cash was actually given.',
-    accountsDeclaredCashTipNote: 'Of which ₪{amount} was declared in cash by diners, not yet confirmed',
+    accountsCashTotalUnconfirmedTooltip: 'This amount was paid in cash — there is no technical way to verify the cash was actually handed over, beyond staff confirming it.',
+    accountsCashVerifiedBadge: 'Verified',
+    accountsCashTotalVerifiedTooltip: 'This amount was paid in cash and verified against the real amount due, through the cash-verification procedure by a verified staff member.',
+    accountsCashTipVerifiedTooltip: 'This tip was given in cash and verified against the declared amount, through the cash-verification procedure by a verified staff member.',
+    accountsTipCashBreakdownLabel: 'Cash',
+    accountsTipCreditBreakdownLabel: 'Credit',
     accountsNoEventsYet: 'No payment events recorded for this visit yet.',
     accountsEventCharge: 'Charge',
     accountsEventRefund: 'Refund',
@@ -1327,6 +1434,41 @@ const translations = {
     serviceConfirmCashPaymentAction: 'Confirm payment received',
     serviceConfirmCashPaymentFailed: 'Only an active staff member with the waiter role can confirm a cash payment.',
     serviceOpenCallsHeading: 'Open calls',
+    cashVerificationModalTitle: 'Identity verification & cash payment confirmation',
+    cashVerificationEmailLabel: 'Employee email',
+    cashVerificationEmailPlaceholder: 'you@example.com',
+    cashVerificationEmailInvalid: 'Enter a valid email address',
+    cashVerificationSendCodeAction: 'Send code',
+    cashVerificationSendingCode: 'Sending...',
+    cashVerificationCodeSentNote: 'A 6-digit verification code was sent to that email address',
+    cashVerificationCodeLabel: 'Verification code',
+    cashVerificationVerifyAction: 'Verify code',
+    cashVerificationVerifying: 'Verifying...',
+    cashVerificationResendAction: 'Resend code',
+    cashVerificationVerifiedStaffLabel: 'Verified employee',
+    cashVerificationBillAmountLabel: 'Bill amount',
+    cashVerificationTipAmountLabel: 'Tip amount',
+    cashVerificationCoinsLabel: 'Coins',
+    cashVerificationBillsLabel: 'Notes',
+    cashVerificationMismatchError: 'Coins + notes must add up to the total amount',
+    cashVerificationConfirmAction: 'Confirm payment',
+    cashVerificationConfirming: 'Confirming...',
+    cashVerificationCancelAction: 'Cancel',
+    cashVerificationStaffNotFoundError: 'No active staff member with this email was found for this restaurant',
+    cashVerificationInvalidCodeError: 'The verification code is incorrect or has expired',
+    cashVerificationSendCodeFailedError: 'Failed to send the verification code — try again',
+    cashVerificationNotPendingCallError: 'This call is not an open cash-payment request',
+    cashVerificationDeclarationExpiredError: 'The verification has expired — please verify again and re-enter the breakdown',
+    cashVerificationGenericError: 'Something went wrong — try again',
+    serviceColumnTable: 'Table',
+    serviceColumnDetails: 'Details',
+    serviceColumnElapsed: 'Time',
+    serviceColumnGeneralAmount: 'General bill',
+    serviceColumnTipAmount: 'Tip',
+    serviceColumnTotalAmount: 'Total',
+    serviceColumnStatus: 'Status',
+    serviceColumnAction: 'Action',
+    serviceAmountNotApplicable: '—',
     serviceHistoryHeading: 'History',
     serviceHistoryEmpty: 'No resolved calls today.',
     serviceHistoryTableFilterLabel: 'Filter by table number',

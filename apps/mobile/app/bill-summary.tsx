@@ -1100,10 +1100,16 @@ export function BillSummaryModal({
   // "בצעו תשלום" (2026-11-08, explicit correction — this used to always
   // call close-session regardless of the chosen payment method). With
   // "מזומן" selected, this is the one real trigger for the cash-payment
-  // waiter call (call-waiter's own `reason` field, carrying every account
-  // detail a waiter needs to find and settle this diner: table, general
-  // account, personal account, and the amount actually due including tip)
-  // — close-session is NOT called here, since cash isn't actually
+  // waiter call. `reason` only carries the account details ServiceScreen.tsx
+  // has no dedicated column for (general/personal account number) — the
+  // table number and the amount (now split general bill vs. tip) are real
+  // structured columns there now (2026-12-19 correction: this used to also
+  // repeat the table number and a pre-tip total in this free text, showing
+  // up as a literal duplicate next to ServiceScreen's own table-number
+  // column, and a stale, now-superseded number next to its own real
+  // general/tip/total columns — see get-waiter-call-amounts/index.ts's own
+  // comment).
+  // close-session is NOT called here, since cash isn't actually
   // collected yet; the account only closes once staff confirms the cash
   // payment (confirm-cash-payment), which settles just this diner's own
   // share (see that function's own comment). With "כרטיס אשראי" selected,
@@ -1126,12 +1132,23 @@ export function BillSummaryModal({
       if (cashCalling) return;
       const reason = [
         t('billSummaryCashReasonSubject'),
-        `${t('tableLabel')} ${tableNumber ?? '—'}`,
         `${t('accountStripGeneralLabel')} ${sessionAccountNumber ?? '—'}`,
         `${t('accountStripPersonalLabel')} ${personalAccountDisplay}`,
-        `${t('accountTotalLabel')} ₪${formatPrice(total)}`,
       ].join(' · ');
-      void triggerCashWaiterCall({ reason, callType: 'cash_payment' });
+      // Real gap found live (2026-12-15) — the diner's own tip choice used
+      // to exist only on this screen; confirm-cash-payment had nowhere to
+      // read it from by the time a waiter actually confirmed the payment,
+      // so it was silently dropped (hardcoded to 0 — see that function's
+      // own former comment). Threaded through now exactly like
+      // handleCloseAccount's own card-payment body below: a PERCENT chip
+      // sends the percentage itself, a CUSTOM typed amount sends the flat
+      // ₪ figure (0 if it never cleared the 5% floor — same rule as the
+      // card path).
+      void triggerCashWaiterCall({
+        reason,
+        callType: 'cash_payment',
+        ...(tipMode === 'percent' ? { tipPercent: tipPercent ?? 0 } : { tipAmount: customTipMeetsMinimum ? customTipAmount : 0 }),
+      });
       return;
     }
     const [hasHardware, isEnrolled] = await Promise.all([LocalAuthentication.hasHardwareAsync(), LocalAuthentication.isEnrolledAsync()]);

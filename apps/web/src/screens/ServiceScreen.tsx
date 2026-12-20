@@ -1,15 +1,32 @@
 import { useEffect, useMemo, useState } from 'react';
 import type { KitchenWaiterCall, WaiterCallStatus } from '../lib/useWaiterCalls';
-import { BellIcon, CheckIcon, SearchIcon } from '../components/Icons';
+import { SearchIcon } from '../components/Icons';
+import { CashVerificationModal } from '../components/CashVerificationModal';
 import { useI18n } from '../lib/i18n';
 import type { TranslationKey } from '../lib/translations';
+import { formatPrice } from '../lib/formatPrice';
 
 interface Props {
   calls: KitchenWaiterCall[];
+  restaurantId: string;
+  restaurantName: string;
+  restaurantAddress?: string;
   onResolve: (id: string) => Promise<void>;
   // 2026-11-08, real feature — see useWaiterCalls.ts's own comment on
-  // KitchenWaiterCall.callType/confirmCashPayment.
-  onConfirmCashPayment: (id: string) => Promise<void>;
+  // KitchenWaiterCall.callType/confirmCashPayment. Cash verification
+  // procedure, phase 1 (2026-12-19) widened its contract — see that
+  // function's own comment — to take the verified declaration plus a
+  // coins/notes breakdown, and to return a result object instead of
+  // throwing, since this screen now needs the server's error CODE (shown by
+  // CashVerificationModal) rather than one generic message.
+  onConfirmCashPayment: (
+    id: string,
+    declarationId: string,
+    billCoinsAmount: number,
+    billBillsAmount: number,
+    tipCoinsAmount: number,
+    tipBillsAmount: number,
+  ) => Promise<{ success: true } | { success: false; code: string }>;
 }
 
 const PAGE_SIZE_OPTIONS = [10, 25, 50] as const;
@@ -34,81 +51,110 @@ function statusPillClasses(status: WaiterCallStatus): string {
   return status === 'resolved' ? 'bg-success-soft text-success' : 'bg-danger-soft text-danger';
 }
 
-function borderClasses(status: WaiterCallStatus): string {
-  return status === 'resolved' ? 'border-l-success' : 'border-l-danger';
-}
-
-// Status icon circle (per the mockup) — bell = needs attention, check = done.
-// Only two states now (2026-10-11: direct open → resolved per PRD §5.1.4 /
-// API Specification §10.2 — see useWaiterCalls.ts's own comment for why the
-// mockup's middle "בטיפול" state was dropped).
-function StatusIcon({ status }: { status: WaiterCallStatus }) {
-  if (status === 'resolved') {
-    return (
-      <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-success-soft">
-        <CheckIcon className="h-5 w-5 text-success" />
-      </div>
-    );
+// Real feature (2026-12-15, explicit user request) — redesigned from a
+// card list into a proper table, with the general bill split from the tip
+// as their own columns, including for cash_payment calls (cash tips go
+// into a physically separate tip box, not the till — see
+// get-waiter-call-amounts/index.ts's own comment for how these two figures
+// are computed/read back). A 'general' call has nothing to charge, so its
+// amount columns just show the "not applicable" dash.
+function AmountCell({ amount }: { amount: number | null }) {
+  const { t } = useI18n();
+  if (amount === null) {
+    return <span className="text-muted-foreground">{t('serviceAmountNotApplicable')}</span>;
   }
-  return (
-    <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-danger-soft">
-      <BellIcon className="h-5 w-5 text-danger" />
-    </div>
-  );
+  return <span className="tabular-nums">₪{formatPrice(amount)}</span>;
 }
 
-function CallCard({
+function CallRow({
   call,
   onResolve,
-  onConfirmCashPayment,
+  onOpenCashVerification,
 }: {
   call: KitchenWaiterCall;
   onResolve: (id: string) => void;
-  onConfirmCashPayment: (id: string) => void;
+  onOpenCashVerification: (call: KitchenWaiterCall) => void;
 }) {
   const { t } = useI18n();
   const isCashPayment = call.callType === 'cash_payment';
+  const totalAmount = isCashPayment && call.generalAmount !== null && call.tipAmount !== null ? call.generalAmount + call.tipAmount : null;
   return (
-    <div
-      className={`flex items-center gap-4 rounded border-l-4 bg-surface-2 px-4 py-3 ${borderClasses(call.status)} ${call.status === 'resolved' ? 'opacity-60' : ''}`}
-    >
-      <StatusIcon status={call.status} />
-      <div className="min-w-0 flex-1">
-        <div className="flex items-center gap-2.5">
-          <span className="text-sm font-bold text-ink">
-            {t('kitchenTableLabel')} {call.tableNumber}
-          </span>
-          <span className={`rounded-full px-2.5 py-0.5 text-xs font-bold ${statusPillClasses(call.status)}`}>{t(statusLabelKey(call.status))}</span>
-          {/* 2026-11-08, real feature — distinguishes a diner's "מזומן"
-              selection (bill-summary.tsx) from an ordinary service call, so
-              a waiter knows to confirm the payment, not just resolve it. */}
-          {isCashPayment && (
-            <span className="rounded-full bg-warning-soft px-2.5 py-0.5 text-xs font-bold text-warning">{t('serviceCallTypeCashPayment')}</span>
-          )}
-        </div>
-        <div className="mt-0.5 text-xs text-muted-foreground">
-          {formatElapsed(call.createdAt, t)}
-          {call.reason ? ` · ${call.reason}` : ''}
-        </div>
-      </div>
-      {call.status === 'open' &&
-        (isCashPayment ? (
-          <button
-            type="button"
-            onClick={() => onConfirmCashPayment(call.id)}
-            className="shrink-0 rounded bg-warning px-3 py-1.5 text-xs font-medium text-white hover:opacity-90"
-          >
-            {t('serviceConfirmCashPaymentAction')}
-          </button>
-        ) : (
-          <button
-            type="button"
-            onClick={() => onResolve(call.id)}
-            className="shrink-0 rounded bg-accent px-3 py-1.5 text-xs font-medium text-white hover:bg-accent-hover"
-          >
-            {t('serviceCallResolveAction')}
-          </button>
-        ))}
+    <tr className={`border-b border-border last:border-b-0 ${call.status === 'resolved' ? 'opacity-60' : ''}`}>
+      <td className="px-3 py-2 text-sm font-bold text-ink">{call.tableNumber}</td>
+      <td className="min-w-0 px-3 py-2">
+        {isCashPayment && (
+          <span className="me-2 rounded-full bg-warning-soft px-2.5 py-0.5 text-xs font-bold text-warning">{t('serviceCallTypeCashPayment')}</span>
+        )}
+        {call.reason && <span className="text-xs text-muted-foreground">{call.reason}</span>}
+      </td>
+      <td className="whitespace-nowrap px-3 py-2 text-xs text-muted-foreground">{formatElapsed(call.createdAt, t)}</td>
+      <td className="px-3 py-2 text-sm">
+        <AmountCell amount={isCashPayment ? call.generalAmount : null} />
+      </td>
+      <td className="px-3 py-2 text-sm">
+        <AmountCell amount={isCashPayment ? call.tipAmount : null} />
+      </td>
+      <td className="px-3 py-2 text-sm font-semibold">
+        <AmountCell amount={totalAmount} />
+      </td>
+      <td className="px-3 py-2">
+        <span className={`rounded-full px-2.5 py-0.5 text-xs font-bold ${statusPillClasses(call.status)}`}>{t(statusLabelKey(call.status))}</span>
+      </td>
+      <td className="px-3 py-2">
+        {call.status === 'open' &&
+          (isCashPayment ? (
+            <button
+              type="button"
+              onClick={() => onOpenCashVerification(call)}
+              className="shrink-0 rounded bg-warning px-3 py-1.5 text-xs font-medium text-white hover:opacity-90"
+            >
+              {t('serviceConfirmCashPaymentAction')}
+            </button>
+          ) : (
+            <button
+              type="button"
+              onClick={() => onResolve(call.id)}
+              className="shrink-0 rounded bg-accent px-3 py-1.5 text-xs font-medium text-white hover:bg-accent-hover"
+            >
+              {t('serviceCallResolveAction')}
+            </button>
+          ))}
+      </td>
+    </tr>
+  );
+}
+
+function CallsTable({
+  calls,
+  onResolve,
+  onOpenCashVerification,
+}: {
+  calls: KitchenWaiterCall[];
+  onResolve: (id: string) => void;
+  onOpenCashVerification: (call: KitchenWaiterCall) => void;
+}) {
+  const { t } = useI18n();
+  return (
+    <div className="overflow-x-auto rounded border border-border bg-surface">
+      <table className="w-full text-sm">
+        <thead>
+          <tr className="border-b border-border bg-[#002D86]">
+            <th className="px-3 py-2 text-start text-sm font-bold text-white">{t('serviceColumnTable')}</th>
+            <th className="px-3 py-2 text-start text-sm font-bold text-white">{t('serviceColumnDetails')}</th>
+            <th className="px-3 py-2 text-start text-sm font-bold text-white">{t('serviceColumnElapsed')}</th>
+            <th className="px-3 py-2 text-start text-sm font-bold text-white">{t('serviceColumnGeneralAmount')}</th>
+            <th className="px-3 py-2 text-start text-sm font-bold text-white">{t('serviceColumnTipAmount')}</th>
+            <th className="px-3 py-2 text-start text-sm font-bold text-white">{t('serviceColumnTotalAmount')}</th>
+            <th className="px-3 py-2 text-start text-sm font-bold text-white">{t('serviceColumnStatus')}</th>
+            <th className="px-3 py-2 text-start text-sm font-bold text-white">{t('serviceColumnAction')}</th>
+          </tr>
+        </thead>
+        <tbody>
+          {calls.map((call) => (
+            <CallRow key={call.id} call={call} onResolve={onResolve} onOpenCashVerification={onOpenCashVerification} />
+          ))}
+        </tbody>
+      </table>
     </div>
   );
 }
@@ -140,7 +186,7 @@ function todayDateKey(): string {
 // non_conformances table exists in the schema but nothing anywhere creates a
 // row in it yet — building real management for it is a separate, unscoped
 // feature, not part of this request.
-export function ServiceScreen({ calls, onResolve, onConfirmCashPayment }: Props) {
+export function ServiceScreen({ calls, restaurantId, restaurantName, restaurantAddress, onResolve, onConfirmCashPayment }: Props) {
   const { t } = useI18n();
   const [subTab, setSubTab] = useState<'calls' | 'nc'>('calls');
   // resolve-waiter-call can 403 for a non-waiter staff member (role='waiter'
@@ -148,6 +194,10 @@ export function ServiceScreen({ calls, onResolve, onConfirmCashPayment }: Props)
   // in a way the staff member needs to see, unlike KitchenScreen's status
   // advances, so unlike that screen this gets a minimal inline error.
   const [resolveError, setResolveError] = useState<string | null>(null);
+  // Cash verification procedure, phase 1 (2026-12-19) — the cash-payment
+  // button no longer settles directly; it opens CashVerificationModal for
+  // this specific call, which owns its own error display internally.
+  const [verifyingCall, setVerifyingCall] = useState<KitchenWaiterCall | null>(null);
 
   const [tableFilter, setTableFilter] = useState('');
   const [pageSize, setPageSize] = useState<(typeof PAGE_SIZE_OPTIONS)[number]>(10);
@@ -184,15 +234,6 @@ export function ServiceScreen({ calls, onResolve, onConfirmCashPayment }: Props)
       await onResolve(id);
     } catch (err) {
       setResolveError(t('serviceCallResolveForbidden'));
-    }
-  }
-
-  async function handleConfirmCashPayment(id: string) {
-    setResolveError(null);
-    try {
-      await onConfirmCashPayment(id);
-    } catch (err) {
-      setResolveError(t('serviceConfirmCashPaymentFailed'));
     }
   }
 
@@ -246,11 +287,7 @@ export function ServiceScreen({ calls, onResolve, onConfirmCashPayment }: Props)
             {openCalls.length === 0 ? (
               <p className="text-sm text-muted-foreground">{t('kitchenWaiterCallsEmpty')}</p>
             ) : (
-              <div className="space-y-2">
-                {openCalls.map((call) => (
-                  <CallCard key={call.id} call={call} onResolve={handleResolve} onConfirmCashPayment={handleConfirmCashPayment} />
-                ))}
-              </div>
+              <CallsTable calls={openCalls} onResolve={handleResolve} onOpenCashVerification={setVerifyingCall} />
             )}
           </div>
 
@@ -290,11 +327,7 @@ export function ServiceScreen({ calls, onResolve, onConfirmCashPayment }: Props)
               <p className="text-sm text-muted-foreground">{t('serviceHistoryEmpty')}</p>
             ) : (
               <>
-                <div className="space-y-2">
-                  {pagedHistory.map((call) => (
-                    <CallCard key={call.id} call={call} onResolve={handleResolve} onConfirmCashPayment={handleConfirmCashPayment} />
-                  ))}
-                </div>
+                <CallsTable calls={pagedHistory} onResolve={handleResolve} onOpenCashVerification={setVerifyingCall} />
                 {pageCount > 1 && (
                   <div className="mt-3 flex items-center justify-center gap-3">
                     <button
@@ -324,6 +357,17 @@ export function ServiceScreen({ calls, onResolve, onConfirmCashPayment }: Props)
             )}
           </div>
         </>
+      )}
+
+      {verifyingCall && (
+        <CashVerificationModal
+          call={verifyingCall}
+          restaurantId={restaurantId}
+          restaurantName={restaurantName}
+          restaurantAddress={restaurantAddress}
+          onConfirm={onConfirmCashPayment}
+          onClose={() => setVerifyingCall(null)}
+        />
       )}
     </div>
   );

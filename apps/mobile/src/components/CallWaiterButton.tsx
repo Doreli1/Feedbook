@@ -5,6 +5,7 @@ import { useI18n, physicalReadingStart } from '../lib/i18n';
 import type { TranslationKey } from '../lib/translations';
 import { supabase } from '../lib/supabase';
 import { useTableSessionStore } from '../lib/tableSessionStore';
+import { extractFunctionErrorCode } from '../lib/functionError';
 import { ConfirmModal } from './ConfirmModal';
 import { ErrorModal } from './ErrorModal';
 import { colors } from '../theme';
@@ -54,14 +55,40 @@ export function useCallWaiter() {
   // confirm-cash-payment/index.ts). Both optional, defaulting to the
   // original plain "call a waiter, no topic" behavior, so every existing
   // no-arg call site keeps working unchanged.
-  async function handlePress(options?: { reason?: string; callType?: 'cash_payment' }) {
+  //
+  // `tipPercent`/`tipAmount` (2026-12-15, real feature — see
+  // 20261215130000_cash_payment_tip_capture.sql) — only meaningful
+  // alongside callType: 'cash_payment'; bill-summary.tsx's own cash branch
+  // passes the diner's current tip choice through so it's never lost by
+  // the time a waiter confirms the payment (see confirm-cash-payment's own
+  // comment).
+  async function handlePress(options?: { reason?: string; callType?: 'cash_payment'; tipPercent?: number; tipAmount?: number }) {
     if (!sessionId || calling) return;
     setCalling(true);
     const { data, error: invokeError } = await supabase.functions.invoke<{ error?: { code: string } }>('call-waiter', {
-      body: { session_id: sessionId, reason: options?.reason ?? null, call_type: options?.callType ?? 'general' },
+      body: {
+        session_id: sessionId,
+        reason: options?.reason ?? null,
+        call_type: options?.callType ?? 'general',
+        tip_percent: options?.tipPercent ?? null,
+        tip_amount: options?.tipAmount ?? null,
+      },
     });
     setCalling(false);
     if (invokeError || data?.error) {
+      // Real gap found live (2026-12-19, screenshot report) — the same
+      // cash-payment account could end up with two open requests at once,
+      // with nothing stopping it. call-waiter now rejects a second one for
+      // the same account outright (see its own comment) — treated here as
+      // the same soft success ALREADY_PAID gets elsewhere in this app
+      // (AccountScreen.tsx's own handleCloseAccount): a diner who re-taps
+      // "בצעו תשלום" already has a real request on file either way, so
+      // there's nothing to show as a failure.
+      const code = await extractFunctionErrorCode(invokeError);
+      if (code === 'CASH_PAYMENT_ALREADY_PENDING') {
+        setCalled(true);
+        return;
+      }
       setError(true);
       return;
     }

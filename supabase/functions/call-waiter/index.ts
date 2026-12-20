@@ -16,6 +16,16 @@
 // function has always made. ServiceScreen.tsx (Web Admin) shows a
 // cash-payment call with a distinct badge and action
 // (confirm-cash-payment, not the generic resolve-waiter-call).
+//
+// Optional `tip_percent`/`tip_amount` (2026-12-15, real feature — see
+// 20261215130000_cash_payment_tip_capture.sql) — only meaningful alongside
+// `call_type: 'cash_payment'`; captures the diner's own tip choice on
+// bill-summary.tsx at the moment they file the request, the same
+// tip_percent/tip_amount duality confirm-card-payment's request body
+// already has (a PERCENT chip vs. a CUSTOM typed ₪ figure — see that
+// function's own comment). Without this, confirm-cash-payment has no way
+// to know the diner's intended tip by the time a waiter actually confirms
+// the payment — see that function's own comment for how it's used.
 
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2.112.4";
 
@@ -85,6 +95,15 @@ Deno.serve(async (req) => {
   // table.
   const callType = body?.call_type === "cash_payment" ? "cash_payment" : "general";
 
+  // Same validation shape as confirm-card-payment's own tip_percent/
+  // tip_amount parsing — only ever stored when this is actually a
+  // cash-payment call (see the insert below).
+  const rawTipPercent = body?.tip_percent;
+  const tipPercent =
+    typeof rawTipPercent === "number" && Number.isFinite(rawTipPercent) && rawTipPercent >= 0 && rawTipPercent <= 100 ? rawTipPercent : null;
+  const rawTipAmount = body?.tip_amount;
+  const tipAmount = typeof rawTipAmount === "number" && Number.isFinite(rawTipAmount) && rawTipAmount >= 0 ? rawTipAmount : null;
+
   // Caller must actually be a participant of this session — same pattern as
   // place-order's participant check.
   const { data: participant, error: participantError } = await admin
@@ -117,6 +136,34 @@ Deno.serve(async (req) => {
     return errorResponse("SESSION_NOT_OPEN", "Cannot call a server for a closed table", 409);
   }
 
+  // Real gap found live (2026-12-19, screenshot report) — nothing ever
+  // stopped the same anchor (cashPaymentAnchorId, resolved above — this
+  // already covers every member of a combined personal account, not just
+  // the literal caller) from filing a SECOND cash-payment request while an
+  // earlier one is still open/acknowledged: ServiceScreen.tsx ended up
+  // showing two separate "תשלום במזומן" rows for the exact same account,
+  // each with its own (possibly different) declared tip. confirm-cash-
+  // payment's own existing-paid guard only ever catches a SECOND call after
+  // the FIRST has already been confirmed — it does nothing while both are
+  // still merely open. Rejected here instead, at the source, the same way
+  // every other "this is already in motion" case in this app is — the
+  // client treats this exact code as a soft success (see
+  // CallWaiterButton.tsx's own handlePress), since a diner who re-taps
+  // "בצעו תשלום" genuinely already has a request on file; nothing was lost.
+  if (callType === "cash_payment") {
+    const { data: existingCall } = await admin
+      .from("waiter_calls")
+      .select("id")
+      .eq("call_type", "cash_payment")
+      .eq("cash_payment_participant_id", cashPaymentAnchorId)
+      .neq("status", "resolved")
+      .limit(1)
+      .maybeSingle();
+    if (existingCall) {
+      return errorResponse("CASH_PAYMENT_ALREADY_PENDING", "A cash-payment request for this account is already open", 409);
+    }
+  }
+
   const { data: waiterCall, error: insertError } = await admin
     .from("waiter_calls")
     .insert({
@@ -125,6 +172,8 @@ Deno.serve(async (req) => {
       reason: (reason as string | null) ?? null,
       call_type: callType,
       cash_payment_participant_id: callType === "cash_payment" ? cashPaymentAnchorId : null,
+      cash_tip_percent: callType === "cash_payment" ? tipPercent : null,
+      cash_tip_amount: callType === "cash_payment" ? tipAmount : null,
     })
     .select("id, status, created_at")
     .single();

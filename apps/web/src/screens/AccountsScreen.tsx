@@ -5,7 +5,8 @@ import { useAccordionScrollIntoView, ACCORDION_TRANSITION_MS } from '../lib/useA
 import { useAccounts, fetchPaymentEvents, isAccountSettled, type AccountRow, type AccountOrderItem, type PaymentEvent } from '../lib/useAccounts';
 import { useI18n } from '../lib/i18n';
 import type { TranslationKey } from '../lib/translations';
-import { ChevronDownIcon, CheckIcon, CloseIcon, AlertIcon, ClockIcon, SearchIcon } from '../components/Icons';
+import { ChevronDownIcon, CheckIcon, CloseIcon, AlertIcon, ClockIcon, SearchIcon, UsersIcon } from '../components/Icons';
+import { Tooltip } from '../components/Tooltip';
 import type { RestaurantTable } from '@feedbook/types';
 
 interface Props {
@@ -208,14 +209,24 @@ function ItemStatusBadge({ status }: { status: AccountOrderItem['status'] }) {
 // live by the clock) — "accountsSessionNotYetPaid" ("טרם שולם") says what's
 // actually true at that level instead. Same color/icon either way — this is
 // a label fix only, not a new semantic state.
-function PaymentStatusBadge({ status, level = 'row' }: { status: 'open' | 'paid' | 'closed'; level?: 'row' | 'participant' }) {
+// cashUnverified (2026-12-19, explicit user request) — only ever meaningful
+// at level='participant' with status='paid': a cash payment is genuinely
+// collected the instant confirm-cash-payment runs (paymentStatus itself
+// never changes), but the physical cash isn't verified against the real
+// amount due until a staff member separately finishes CashVerificationModal
+// (see AccountParticipant.cashVerified's own comment in useAccounts.ts).
+// Renders "שולם, לא מאומת" in the same warning color as the 'closed' state
+// instead of a plain green "שולם" while that gap exists, so staff never
+// reads a cash payment as fully reconciled before it actually is.
+function PaymentStatusBadge({ status, level = 'row', cashUnverified = false }: { status: 'open' | 'paid' | 'closed'; level?: 'row' | 'participant'; cashUnverified?: boolean }) {
   const { t } = useI18n();
-  const classes = status === 'open' ? 'bg-accent-soft text-accent' : status === 'paid' ? 'bg-success-soft text-success' : 'bg-warning-soft text-warning';
+  const showCashUnverified = status === 'paid' && cashUnverified;
+  const classes = status === 'open' ? 'bg-accent-soft text-accent' : showCashUnverified ? 'bg-warning-soft text-warning' : status === 'paid' ? 'bg-success-soft text-success' : 'bg-warning-soft text-warning';
   const openLabelKey = level === 'participant' ? 'accountsSessionNotYetPaid' : 'accountsSessionOpen';
   return (
     <span className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-bold ${classes}`}>
-      {status === 'open' ? <ClockIcon className="h-3 w-3" /> : status === 'paid' ? <CheckIcon className="h-3 w-3" /> : <AlertIcon className="h-3 w-3" />}
-      {t(status === 'open' ? openLabelKey : status === 'paid' ? 'accountsSessionClosed' : 'accountsSessionPending')}
+      {status === 'open' ? <ClockIcon className="h-3 w-3" /> : showCashUnverified ? <AlertIcon className="h-3 w-3" /> : status === 'paid' ? <CheckIcon className="h-3 w-3" /> : <AlertIcon className="h-3 w-3" />}
+      {t(status === 'open' ? openLabelKey : showCashUnverified ? 'accountsSessionPaidCashUnverified' : status === 'paid' ? 'accountsSessionClosed' : 'accountsSessionPending')}
     </span>
   );
 }
@@ -227,6 +238,16 @@ function PaymentStatusBadge({ status, level = 'row' }: { status: 'open' | 'paid'
 // already paid, and any credit from then on goes through the clearing
 // system itself, not this module (see 12.Feedbook_Accounts_Module_Spec v3
 // §4 and today's clarification).
+//
+// Real gap found live (2026-12-19, explicit user report): sessionClosed only
+// ever reflects the WHOLE account (isAccountSettled — every participant
+// paid). In a multi-diner account where one diner already paid their own
+// share individually but the table overall hasn't settled yet, this used to
+// still offer "cancel dish" for that already-paid diner's own items too —
+// same nonsensical "credit should go through the clearing system, not this
+// module" problem the session-level gate above exists to prevent, just not
+// caught per-diner. Gated below on participant.paymentStatus too, not just
+// the session-wide flag.
 // Grandchild level (2026-10-21, per explicit request): one diner's own item
 // detail, in its own self-contained table — reached by expanding that
 // diner's row in ParticipantSummaryRow below. No longer a group-label row
@@ -247,7 +268,11 @@ function ParticipantItemTable({
   onDecide: (requestId: string, decision: 'approve' | 'reject') => void;
 }) {
   const { t } = useI18n();
-  const canAct = !sessionClosed && (myRole === 'manager' || myRole === 'waiter');
+  // This diner's own share, not the whole account (2026-12-19 fix — see this
+  // function's own comment above).
+  const participantSettled = participant.paymentStatus === 'paid';
+  const showActionColumn = !sessionClosed && !participantSettled;
+  const canAct = showActionColumn && (myRole === 'manager' || myRole === 'waiter');
   const items = [...participant.items].sort((a, b) => a.dishName.localeCompare(b.dishName, 'he'));
 
   return (
@@ -261,7 +286,7 @@ function ParticipantItemTable({
             <th className="px-3 py-2 text-start text-sm font-bold text-white">{t('accountsColumnLineTotal')}</th>
             <th className="px-3 py-2 text-start text-sm font-bold text-white">{t('accountsColumnStatus')}</th>
             <th className="px-3 py-2 text-start text-sm font-bold text-white">{t('accountsColumnCancellationReason')}</th>
-            {!sessionClosed && <th className="px-3 py-2 text-start text-sm font-bold text-white">{t('accountsColumnAction')}</th>}
+            {showActionColumn && <th className="px-3 py-2 text-start text-sm font-bold text-white">{t('accountsColumnAction')}</th>}
           </tr>
         </thead>
         <tbody>
@@ -277,7 +302,7 @@ function ParticipantItemTable({
             const isCancelled = item.status === 'cancelled';
             const canCancelThis = canAct && !isCancelled && !item.pendingCancellationRequestId;
             const paidModifiers = item.modifiers.filter((m) => m.priceDelta > 0);
-            const actionCell = !sessionClosed && (
+            const actionCell = showActionColumn && (
               <td className="px-3 py-2">
                 {item.pendingCancellationRequestId ? (
                   myRole === 'manager' ? (
@@ -388,7 +413,7 @@ function ParticipantItemTable({
               </td>
               <td className="px-3 py-2 text-muted-foreground">—</td>
               <td className="px-3 py-2 text-muted-foreground">—</td>
-              {!sessionClosed && <td className="px-3 py-2" />}
+              {showActionColumn && <td className="px-3 py-2" />}
             </tr>
           ))}
         </tbody>
@@ -438,23 +463,93 @@ function ParticipantSummaryRow({
         <td className="px-3 py-2 text-sm text-ink">{participant.displayName ?? '—'}</td>
         <td className="px-3 py-2 text-sm font-bold text-ink">
           {isBar ? t('accountsBarTicketLabel') : t('accountsSubAccountLabel')} {participant.displayNumber}
+          {/* Real feature (2026-12-20, explicit user report/request) — live
+              example that prompted this: Uri showed ₪469 and Shimon ₪0 in
+              the same session, which read to the user as a calculation
+              bug. It wasn't — see AccountParticipant.groupMemberCount's own
+              comment for the real grouping math behind it. This badge is
+              the missing visual cue, shown on EVERY member of a grouped
+              account (the one whose total absorbed the rest, and the one
+              who now shows ₪0), not just the one that looks suspicious.
+              Tooltip text names WHY (2026-12-20, explicit follow-up
+              request), not just that a group exists — see
+              AccountParticipant.groupOtherMembersLabel's own comment. */}
+          {participant.groupMemberCount > 1 && (
+            <Tooltip
+              content={t(
+                participant.groupSplitMode === 'full'
+                  ? participant.isGroupPayer
+                    ? 'accountsGroupedAccountYouPaidTooltip'
+                    : 'accountsGroupedAccountPaidForYouTooltip'
+                  : 'accountsGroupedAccountEvenSplitTooltip',
+              ).replace('{others}', participant.groupOtherMembersLabel)}
+            >
+              <span className="ms-1.5 inline-flex items-center gap-0.5 rounded-full bg-accent-soft px-1.5 py-0.5 text-[10px] font-bold text-accent">
+                <UsersIcon className="h-3.5 w-3.5" />
+                {t('accountsGroupedAccountBadge').replace('{count}', String(participant.groupMemberCount))}
+              </span>
+            </Tooltip>
+          )}
         </td>
-        <td className="px-3 py-2 text-sm text-ink">₪{formatAmount(participant.totalCost)}</td>
+        <td className="px-3 py-2 text-sm text-ink">
+          ₪{formatAmount(participant.totalCost)}
+          {/* Same "unconfirmed cash" badge as the tip column below
+              (2026-12-19, explicit user request) — participant.paymentMethod
+              is resolved from the real payments.payment_method row only
+              once a staff member has actually confirmed the payment (see
+              that field's own comment), but cash itself is never
+              technically auditable the way a card charge is — the same gap
+              AccountParticipant.tipPaymentMethod's own comment describes
+              for the tip. Wrapped in the shared site-wide Tooltip bubble
+              (2026-12-19, explicit user request) instead of a bare `title`
+              — matches every other hover note on this site.
+              Flips to the verified badge (2026-12-19, cash verification
+              procedure sync — see AccountParticipant.cashVerified's own
+              comment) once a staff member has actually counted this cash
+              against the real amount due — with the same ✓ checkmark as the
+              "שולם" status badge (explicit user request), not just a color
+              change. */}
+          {participant.paymentMethod === 'cash' && (
+            <Tooltip content={t(participant.cashVerified ? 'accountsCashTotalVerifiedTooltip' : 'accountsCashTotalUnconfirmedTooltip')}>
+              <span
+                className={`ms-1.5 inline-flex items-center gap-0.5 rounded-full px-1.5 py-0.5 text-[10px] font-bold ${participant.cashVerified ? 'bg-success-soft text-success' : 'bg-warning-soft text-warning'}`}
+              >
+                {participant.cashVerified && <CheckIcon className="h-2.5 w-2.5" />}
+                {t(participant.cashVerified ? 'accountsCashVerifiedBadge' : 'accountsCashTipUnconfirmedBadge')}
+              </span>
+            </Tooltip>
+          )}
+        </td>
         <td className="px-3 py-2 text-sm text-ink">
           ₪{formatAmount(participant.tipAmount)}
           {/* Same unconfirmed-cash-tip distinction as the session-level
               total below (see AccountParticipant.tipPaymentMethod's own
               comment) — a small badge here, since this cell has no room for
-              a full sentence the way the session total's own note does. */}
+              a full sentence the way the session total's own note does.
+              Wrapped in the shared site-wide Tooltip bubble (2026-12-19,
+              explicit user request) instead of a bare `title`.
+              cashVerified gates the verified badge here too — a cash
+              payment always collects its own tip as part of the SAME
+              physical handoff confirm-cash-payment settles (see that
+              field's own comment), so one flag covers both columns. A cash
+              TIP riding on an otherwise card-paid bill (tipPaymentMethod
+              'cash' while paymentMethod isn't) has no verification path at
+              all yet — cashVerified is correctly always false there, since
+              it's only ever set true for an actual cash PAYMENT. */}
           {participant.tipPaymentMethod === 'cash' && (
-            <span className="ms-1.5 rounded-full bg-warning-soft px-1.5 py-0.5 text-[10px] font-bold text-warning" title={t('accountsCashTipUnconfirmedTooltip')}>
-              {t('accountsCashTipUnconfirmedBadge')}
-            </span>
+            <Tooltip content={t(participant.cashVerified ? 'accountsCashTipVerifiedTooltip' : 'accountsCashTipUnconfirmedTooltip')}>
+              <span
+                className={`ms-1.5 inline-flex items-center gap-0.5 rounded-full px-1.5 py-0.5 text-[10px] font-bold ${participant.cashVerified ? 'bg-success-soft text-success' : 'bg-warning-soft text-warning'}`}
+              >
+                {participant.cashVerified && <CheckIcon className="h-2.5 w-2.5" />}
+                {t(participant.cashVerified ? 'accountsCashVerifiedBadge' : 'accountsCashTipUnconfirmedBadge')}
+              </span>
+            </Tooltip>
           )}
         </td>
         <td className="px-3 py-2 text-sm text-ink">{participant.paymentMethod ? t(PAYMENT_METHOD_LABEL_KEYS[participant.paymentMethod]) : '—'}</td>
         <td className="px-3 py-2">
-          <PaymentStatusBadge status={participant.paymentStatus} level="participant" />
+          <PaymentStatusBadge status={participant.paymentStatus} level="participant" cashUnverified={participant.paymentMethod === 'cash' && !participant.cashVerified} />
         </td>
         {/* Expand chevron moved to the far side (2026-10-22, per explicit
             request) — was the first column, now the last. */}
@@ -811,16 +906,18 @@ function AccountSummaryRows({ row, expanded, onToggle, isHistory }: { row: Accou
                 <td className="px-3 py-3 text-sm font-bold text-ink" rowSpan={rowCount}>
                   #{row.sessionAccountNumber}
                 </td>
-                {/* History-tab only, bar only (2026-11-05, explicit user
-                    request) — right after the account id. Date only (no
-                    hours range) — dated by openedAt, same "trading day =
-                    opening day" rule the history date filter/sort already
-                    use. Tables show "—": they already have their own
-                    opening time in the table-number cell below and their
-                    own real duration in the expanded detail panel. */}
+                {/* History-tab only (2026-11-05, explicit user request) —
+                    right after the account id. Date only (no hours range) —
+                    dated by openedAt, same "trading day = opening day" rule
+                    the history date filter/sort already use. Originally bar
+                    only (tables showed "—", reasoning that their opening
+                    TIME already appears in the table-number cell below) —
+                    reversed 2026-12-19, explicit user request: that cell has
+                    no date, only a time, which doesn't say which day a table
+                    session was on once history spans more than one day. */}
                 {isHistory && (
                   <td className="whitespace-nowrap px-3 py-3 text-sm text-ink" rowSpan={rowCount}>
-                    {row.isBar ? formatDateOnly(row.openedAt) : <span className="text-muted-foreground">—</span>}
+                    {formatDateOnly(row.openedAt)}
                   </td>
                 )}
                 <td className="whitespace-nowrap px-3 py-3" rowSpan={rowCount}>
@@ -858,28 +955,115 @@ function AccountSummaryRows({ row, expanded, onToggle, isHistory }: { row: Accou
                 <td className="px-3 py-3 text-sm text-ink" rowSpan={rowCount}>
                   ₪{formatAmount(row.totalCredit)}
                 </td>
-                <td className="px-3 py-3 text-sm text-ink" rowSpan={rowCount}>
-                  ₪{formatAmount(row.totalCash)}
+                <td
+                  className="px-3 py-3 text-sm text-ink"
+                  // Guards against the absolutely-positioned badge below
+                  // overflowing past this merged cell's bottom edge
+                  // (2026-12-19) — once it's absolutely positioned it no
+                  // longer contributes to this row's own height, so a
+                  // session with few order lines (a short row) would
+                  // otherwise let the badge spill over the next session's
+                  // row. Floor, not a fixed height — rows with more order
+                  // lines simply end up taller than this regardless.
+                  style={row.totalCash > 0 ? { minHeight: 64 } : undefined}
+                  rowSpan={rowCount}
+                >
+                  {/* The status badge below is absolutely positioned
+                      (2026-12-19, explicit user request) rather than a
+                      normal-flow sibling — a normal-flow badge adds a
+                      second line to this cell's content, which shifts
+                      where vertical-align:middle centers the ₪ amount
+                      relative to the single-line totalCredit/totalCost
+                      cells beside it (confirmed not-good by the user when
+                      align-top was tried instead). Anchoring the badge to
+                      this relatively-positioned inline-block wrapper keeps
+                      the wrapper's own flow height down to just the one
+                      number line — identical to its plain-text siblings —
+                      so the amount lines up with them exactly, while the
+                      badge still renders visually just below it. */}
+                  <span className="relative inline-block">
+                    ₪{formatAmount(row.totalCash)}
+                    {/* Same cash-verification sync as the tip breakdown
+                        below — one small badge under the amount, not a
+                        labeled breakdown, since this column has only one
+                        figure (not a cash/credit split) and the user asked
+                        for just the status line here. Mirrors the
+                        son-level (level 2) cash badges exactly: "מאומת" + ✓
+                        only once every cash-paid participant in this
+                        account has been verified, else "לא מאומת" — never
+                        shown at all for a session with no cash payment at
+                        all (row.totalCash === 0). */}
+                    {row.totalCash > 0 && (
+                      <span className="absolute start-0 top-full mt-0.5 block whitespace-nowrap">
+                        <span
+                          className={`inline-flex items-center gap-0.5 rounded-full px-1.5 py-0.5 text-[10px] font-bold ${row.anyCashUnverified ? 'bg-warning-soft text-warning' : 'bg-success-soft text-success'}`}
+                        >
+                          {!row.anyCashUnverified && <CheckIcon className="h-2.5 w-2.5" />}
+                          {t(row.anyCashUnverified ? 'accountsCashTipUnconfirmedBadge' : 'accountsCashVerifiedBadge')}
+                        </span>
+                      </span>
+                    )}
+                  </span>
                 </td>
                 <td className="px-3 py-3 text-sm font-bold text-ink" rowSpan={rowCount}>
                   ₪{formatAmount(row.totalCost)}
                 </td>
-                <td className="px-3 py-3 text-sm text-ink" rowSpan={rowCount}>
-                  ₪{formatAmount(row.totalTip)}
-                  {/* Real feature (2026-12-02, explicit user request/concern)
-                      — a self-declared cash tip is already counted inside
-                      totalTip above, but must never read as guaranteed cash:
-                      a real end-of-shift mismatch between what a diner
-                      declared and what staff actually collected could
-                      otherwise look like unreported cash or theft, when the
-                      diner may simply never have left it. Spelled out
-                      explicitly rather than just a badge, since this number
-                      feeds the shared tip-pool reconciliation staff rely on. */}
-                  {row.totalDeclaredCashTip > 0 && (
-                    <div className="mt-0.5 text-[11px] font-normal text-warning">
-                      {t('accountsDeclaredCashTipNote').replace('{amount}', formatAmount(row.totalDeclaredCashTip))}
-                    </div>
-                  )}
+                <td
+                  className="px-3 py-3 text-sm text-ink"
+                  // Same row-height guard as totalCash above — the tip
+                  // breakdown has one more line (cash/credit/status vs. just
+                  // a status badge), hence the taller floor.
+                  style={row.totalDeclaredCashTip > 0 ? { minHeight: 96 } : undefined}
+                  rowSpan={rowCount}
+                >
+                  {/* Same absolute-positioning technique as totalCash above
+                      (2026-12-19, explicit user request) — keeps this
+                      wrapper's normal-flow height down to the one ₪ amount
+                      line, so it lines up with totalCredit/totalCost
+                      exactly, with the breakdown rendered as an overlay
+                      below rather than a second in-flow line. */}
+                  <span className="relative inline-block">
+                    ₪{formatAmount(row.totalTip)}
+                    {/* Real feature (2026-12-02, explicit user request/
+                        concern) — a self-declared cash tip is already
+                        counted inside totalTip above, but must never read
+                        as guaranteed cash: a real end-of-shift mismatch
+                        between what a diner declared and what staff
+                        actually collected could otherwise look like
+                        unreported cash or theft, when the diner may simply
+                        never have left it.
+                        Reworded from one sentence to a simpler labeled
+                        breakdown (2026-12-19, explicit user request), then
+                        tightened again same day per further explicit
+                        request: each line's own whitespace-nowrap keeps its
+                        ₪ amount on the same line as its label instead of
+                        text-wrapping onto the line below in this narrow
+                        cell; the status line's label is now visually
+                        separate from its value, which is styled as the
+                        exact same colored/backgrounded pill + ✓ used for
+                        this same "מאומת"/"לא מאומת" wording on the
+                        son/grandson (participant-level) rows just above —
+                        "לא מאומת" the moment even ONE participant's own cash
+                        tip isn't yet verified (row.anyCashTipUnverified —
+                        see that field's own comment), never averaged
+                        away. */}
+                    {row.totalDeclaredCashTip > 0 && (
+                      <div className="absolute start-0 top-full mt-0.5 flex flex-col gap-0.5 whitespace-nowrap text-[11px] font-normal text-muted-foreground">
+                        <span className="whitespace-nowrap">
+                          <span className="font-semibold">{t('accountsTipCashBreakdownLabel')}</span>: ₪{formatAmount(row.totalDeclaredCashTip)}
+                        </span>
+                        <span className="whitespace-nowrap">
+                          <span className="font-semibold">{t('accountsTipCreditBreakdownLabel')}</span>: ₪{formatAmount(row.totalTip - row.totalDeclaredCashTip)}
+                        </span>
+                        <span
+                          className={`inline-flex w-fit items-center gap-0.5 rounded-full px-1.5 py-0.5 text-[10px] font-bold ${row.anyCashTipUnverified ? 'bg-warning-soft text-warning' : 'bg-success-soft text-success'}`}
+                        >
+                          {!row.anyCashTipUnverified && <CheckIcon className="h-2.5 w-2.5" />}
+                          {t(row.anyCashTipUnverified ? 'accountsCashTipUnconfirmedBadge' : 'accountsCashVerifiedBadge')}
+                        </span>
+                      </div>
+                    )}
+                  </span>
                 </td>
                 {/* Expand chevron moved to the far side (2026-10-22, per
                     explicit request) — was the first column, now the last. */}
