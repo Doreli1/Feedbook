@@ -3,6 +3,7 @@ import QRCode from 'qrcode';
 import type { RestaurantTable } from '@feedbook/types';
 import { useI18n } from '../lib/i18n';
 import { Tooltip } from './Tooltip';
+import { FeedbookBrand } from './FeedbookBrand';
 
 // Closes the real gap found 2026-09-14: tables.qr_code_token was generated
 // and stored on every table (TableManagerForm.tsx's own insert calls), but
@@ -63,8 +64,17 @@ export function TableQrModal({ tables, onClose }: { tables: RestaurantTable[]; o
           <div className="grid grid-cols-2 gap-4 sm:grid-cols-3 print:grid-cols-2 print:gap-6">
             {entries.map((entry) => (
               <div key={entry.tableNumber} className="flex flex-col items-center gap-2 rounded border border-border p-3 print:break-inside-avoid">
+                <FeedbookBrand />
+                <p className="text-xs font-semibold text-ink">{t('qrCardScanInstruction')}</p>
                 <img src={entry.qrDataUrl} alt={entry.tableNumber} className="h-auto w-full max-w-[180px]" />
                 <p className="text-sm font-semibold text-ink">{entry.tableNumber}</p>
+                <div className="mt-1 flex w-full max-w-[180px] flex-col items-center gap-1">
+                  <p className="text-[10px] text-muted-foreground">{t('qrCardDownloadAppNote')}</p>
+                  <div className="flex w-full items-center justify-center gap-1.5">
+                    <img src="/app-store-badge.svg" alt="App Store" className="h-8 flex-1 object-contain" />
+                    <img src="/google-play-badge.png" alt="Google Play" className="h-8 flex-1 object-contain" />
+                  </div>
+                </div>
               </div>
             ))}
           </div>

@@ -12,12 +12,16 @@ export function useTables(restaurantId: string | undefined) {
       setLoading(false);
       return;
     }
-    const { data } = await supabase
-      .from('tables')
-      .select('*')
-      .eq('restaurant_id', restaurantId)
-      .order('table_number');
-    setTables(data ?? []);
+    const { data } = await supabase.from('tables').select('*').eq('restaurant_id', restaurantId);
+    // table_number is a text column (not every table is purely numeric —
+    // "M1"/"VIP-1"/"בר"/"משפחתי 1" all exist alongside plain "1".."10") —
+    // Postgres's own .order('table_number') sorts it lexicographically, so
+    // table "10" landed between "1" and "2" (real user report 2026-12-20).
+    // Sorted client-side instead with the same numeric-aware natural sort
+    // this file's own TableManagerForm already uses for the QR-sheet table
+    // list (`localeCompare(..., { numeric: true })`), so "1, 2, 3, 8, 9, 10"
+    // comes out in the order a person actually expects.
+    setTables((data ?? []).sort((a, b) => a.table_number.localeCompare(b.table_number, undefined, { numeric: true })));
     setLoading(false);
   }, [restaurantId]);
 

@@ -160,6 +160,20 @@ export function UserIcon({ className = 'h-4 w-4' }: { className?: string }) {
   );
 }
 
+// Two overlapping people — grouped/shared-billing accounts (2026-12-20,
+// explicit user request) — same style as UserIcon above, with a second,
+// smaller figure behind it standing in for "this account id isn't alone".
+export function UsersIcon({ className = 'h-4 w-4' }: { className?: string }) {
+  return (
+    <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" className={className}>
+      <circle cx="7.8" cy="6.8" r="3.1" />
+      <path d="M1.8 16.5a6 6 0 0 1 12 0" />
+      <path d="M13 4.2a2.9 2.9 0 0 1 0 5.6" />
+      <path d="M14.8 10.9a5.6 5.6 0 0 1 3.4 5.1" />
+    </svg>
+  );
+}
+
 export function EyeIcon({ className = 'h-4 w-4' }: { className?: string }) {
   return (
     <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" className={className}>

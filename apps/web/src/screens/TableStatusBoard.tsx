@@ -25,6 +25,21 @@ const STATUS_LABEL_KEYS: Record<DisplayStatus, TranslationKey> = {
   closed: 'tableStatusClosed',
 };
 
+// Real feature (2026-12-20, explicit user request) — table_type (couple/
+// family/family_extended/high, same preset keys TableManagerForm's own
+// TABLE_TYPE_PRESETS groups tables by) wasn't shown anywhere on this board,
+// only in the configuration view below it. 'regular' here is this
+// component's own stand-in key for table_type === null (a manually/custom-
+// added table — see TableManagerForm's groupPresetTables comment) — not a
+// real table_type value, never written to the DB.
+const TABLE_TYPE_LABEL_KEYS: Record<string, TranslationKey> = {
+  regular: 'tableTypeRegular',
+  couple: 'tableTypeCouple',
+  family: 'tableTypeFamily',
+  family_extended: 'tableTypeFamilyExtended',
+  high: 'tableTypeHigh',
+};
+
 const STATUS_PILL_CLASSES: Record<DisplayStatus, string> = {
   available: 'bg-success-soft text-success',
   occupied: 'bg-danger-soft text-danger',
@@ -123,7 +138,7 @@ export function TableStatusBoard({ restaurantId, tables, onRefresh }: Props) {
             const displayStatus: DisplayStatus = status === 'available' && restaurantActive === false ? 'closed' : status;
             return (
               <div key={table.id} className="rounded-lg border border-border bg-surface-2 p-3">
-                <div className="mb-1.5 flex items-center justify-between gap-2">
+                <div className="mb-1 flex items-center justify-between gap-2">
                   <span className="text-sm font-bold text-ink">
                     {t('tableNumberLabel')} {table.table_number}
                   </span>
@@ -132,6 +147,23 @@ export function TableStatusBoard({ restaurantId, tables, onRefresh }: Props) {
                     {t(STATUS_LABEL_KEYS[displayStatus])}
                   </span>
                 </div>
+                <p className="text-xs text-muted-foreground">{t(TABLE_TYPE_LABEL_KEYS[table.table_type ?? 'regular'] ?? 'tableTypeRegular')}</p>
+                {/* Capacity/smoking/indoor-outdoor (2026-12-20, explicit
+                    follow-up request) — same wording and "·"-joined format
+                    TableManagerForm's own custom-table row already uses
+                    (TableRow, further down this same screen's config view),
+                    reused here rather than invented fresh.
+                    Capacity omitted for 'couple' (2026-12-20, explicit
+                    follow-up request) — TABLE_TYPE_PRESETS itself fixes
+                    "couple" at a defaultCapacity of 2 always, so stating it
+                    per card is redundant noise the user doesn't want. Every
+                    other type (including the custom/'regular' ones, whose
+                    capacity varies table to table) still shows it. */}
+                <p className="mb-1.5 text-xs text-muted-foreground">
+                  {table.table_type !== 'couple' && <>{t('tableCapacityLabel')}: {table.capacity} · </>}
+                  {table.smoking_allowed ? t('tableSmokingYes') : t('tableSmokingNo')} ·{' '}
+                  {table.is_outdoor ? t('tableOutdoor') : t('tableIndoor')}
+                </p>
                 {status === 'awaiting_cleaning' && (
                   <button
                     type="button"
