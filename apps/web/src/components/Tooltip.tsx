@@ -24,6 +24,10 @@ interface Props {
   placement?: 'top' | 'bottom';
 }
 
+const TAIL_WIDTH = 16;
+const TAIL_HEIGHT = 8;
+const RADIUS = 12; // matches `rounded-xl`
+
 // The one shared "Booking-style" speech-bubble tooltip for the whole site
 // (2026-09-24) — a rounded bubble with a small pointer triangle, replacing
 // every bare `title="..."` (the browser's own unstyled native tooltip) site-
@@ -40,10 +44,30 @@ interface Props {
 // overflow-x alone makes the browser treat overflow-y as `auto` too), and a
 // tooltip that can appear anywhere in the app has no way to guarantee it
 // never sits inside one.
+//
+// Body + pointer are ONE SVG path (rewritten 2026-12-19, real visual bug the
+// user spotted live, twice over, after two narrower attempts — a bumped
+// `box-shadow`→`drop-shadow` and then a corner-rounding fix): the previous
+// version drew the bubble as a bordered <div> plus a separately-bordered,
+// rotated 12x12 square standing in for the pointer. That always risks a
+// visible seam where the two shapes meet (sub-pixel anti-aliasing on the
+// rotated square's diagonal edges never perfectly lines up with the div's
+// straight border, no matter how the overlap or corner radii are tuned) —
+// exactly the "looks like a separate glued-on piece" artifact reported both
+// times. Drawing one continuous outline removes the seam by construction:
+// there is only ever one path, one stroke, one fill. The trade-off is that
+// the path's own body rectangle has to be sized in real pixels, so the text
+// is measured via contentRef after it renders (the bubble's size is
+// content-dependent — variable text, wrapped at `max-w-64`) and the SVG is
+// hidden (not skipped — skipping would unmount contentRef) until that
+// measurement lands, both within the same pre-paint layout-effect pass so
+// nothing actually flickers on screen.
 export function Tooltip({ content, children, className, placement = 'top' }: Props) {
   const [open, setOpen] = useState(false);
   const anchorRef = useRef<HTMLSpanElement>(null);
+  const contentRef = useRef<HTMLDivElement>(null);
   const [coords, setCoords] = useState<{ top: number; left: number } | null>(null);
+  const [size, setSize] = useState<{ width: number; height: number } | null>(null);
 
   useLayoutEffect(() => {
     if (!open || !anchorRef.current) return;
@@ -51,6 +75,30 @@ export function Tooltip({ content, children, className, placement = 'top' }: Pro
     const top = placement === 'top' ? rect.top - 8 : rect.bottom + 8;
     setCoords({ top, left: rect.left + rect.width / 2 });
   }, [open, placement]);
+
+  useLayoutEffect(() => {
+    if (!open || !contentRef.current) {
+      setSize(null);
+      return;
+    }
+    const rect = contentRef.current.getBoundingClientRect();
+    setSize({ width: rect.width, height: rect.height });
+  }, [open, content]);
+
+  const bodyWidth = size?.width ?? 0;
+  const bodyHeight = size?.height ?? 0;
+  const midX = bodyWidth / 2;
+  const r = Math.min(RADIUS, bodyWidth / 2, bodyHeight / 2);
+  const tailHalf = TAIL_WIDTH / 2;
+
+  // 'top': tail hangs below the body, pointing down at the trigger.
+  // 'bottom': tail sits above the body, pointing up — body is itself
+  // offset down by TAIL_HEIGHT (via the wrapper's paddingTop below) so the
+  // two placements share the same coordinate space the path is drawn in.
+  const path =
+    placement === 'top'
+      ? `M ${r},0 H ${bodyWidth - r} A ${r},${r} 0 0 1 ${bodyWidth},${r} V ${bodyHeight - r} A ${r},${r} 0 0 1 ${bodyWidth - r},${bodyHeight} H ${midX + tailHalf} L ${midX},${bodyHeight + TAIL_HEIGHT} L ${midX - tailHalf},${bodyHeight} H ${r} A ${r},${r} 0 0 1 0,${bodyHeight - r} V ${r} A ${r},${r} 0 0 1 ${r},0 Z`
+      : `M ${r},${TAIL_HEIGHT} H ${midX - tailHalf} L ${midX},0 L ${midX + tailHalf},${TAIL_HEIGHT} H ${bodyWidth - r} A ${r},${r} 0 0 1 ${bodyWidth},${TAIL_HEIGHT + r} V ${TAIL_HEIGHT + bodyHeight - r} A ${r},${r} 0 0 1 ${bodyWidth - r},${TAIL_HEIGHT + bodyHeight} H ${r} A ${r},${r} 0 0 1 0,${TAIL_HEIGHT + bodyHeight - r} V ${TAIL_HEIGHT + r} A ${r},${r} 0 0 1 ${r},${TAIL_HEIGHT} Z`;
 
   return (
     // Deliberately NOT `position: relative` — the bubble below is portaled
@@ -80,18 +128,29 @@ export function Tooltip({ content, children, className, placement = 'top' }: Pro
               top: coords.top,
               left: coords.left,
               transform: placement === 'top' ? 'translate(-50%, -100%)' : 'translate(-50%, 0)',
+              // Hidden until the real text size is measured (first pass),
+              // then revealed in the very next layout-effect flush — same
+              // "invisible until coords land" pattern this component
+              // already used for `coords` itself, so nothing flickers.
+              visibility: size ? 'visible' : 'hidden',
             }}
-            className="pointer-events-none z-50 w-max max-w-64"
+            className="pointer-events-none z-50 w-max max-w-64 drop-shadow-lg"
           >
-            {placement === 'bottom' && (
-              <span className="absolute -top-1.5 left-1/2 h-3 w-3 -translate-x-1/2 rotate-45 rounded-[2px] border-e border-t border-border bg-surface" />
-            )}
-            <div className="rounded-xl border border-border bg-surface px-3 py-1.5 text-start text-xs font-normal leading-relaxed text-ink shadow-lg">
-              {content}
+            <div style={{ position: 'relative', paddingTop: placement === 'bottom' ? TAIL_HEIGHT : 0 }}>
+              {size && (
+                <svg
+                  width={bodyWidth}
+                  height={bodyHeight + TAIL_HEIGHT}
+                  viewBox={`0 0 ${bodyWidth} ${bodyHeight + TAIL_HEIGHT}`}
+                  style={{ position: 'absolute', top: 0, left: 0 }}
+                >
+                  <path d={path} fill="var(--surface)" stroke="var(--border)" strokeWidth={1} />
+                </svg>
+              )}
+              <div ref={contentRef} className="relative px-3 py-1.5 text-start text-xs font-normal leading-relaxed text-ink">
+                {content}
+              </div>
             </div>
-            {placement === 'top' && (
-              <span className="absolute left-1/2 top-full h-3 w-3 -translate-x-1/2 -translate-y-1/2 rotate-45 rounded-[2px] border-b border-e border-border bg-surface" />
-            )}
           </div>,
           document.body,
         )}
