@@ -533,19 +533,42 @@ function ParticipantSummaryRow({
               physical handoff confirm-cash-payment settles (see that
               field's own comment), so one flag covers both columns. A cash
               TIP riding on an otherwise card-paid bill (tipPaymentMethod
-              'cash' while paymentMethod isn't) has no verification path at
-              all yet — cashVerified is correctly always false there, since
-              it's only ever set true for an actual cash PAYMENT. */}
-          {participant.tipPaymentMethod === 'cash' && (
-            <Tooltip content={t(participant.cashVerified ? 'accountsCashTipVerifiedTooltip' : 'accountsCashTipUnconfirmedTooltip')}>
-              <span
-                className={`ms-1.5 inline-flex items-center gap-0.5 rounded-full px-1.5 py-0.5 text-[10px] font-bold ${participant.cashVerified ? 'bg-success-soft text-success' : 'bg-warning-soft text-warning'}`}
-              >
-                {participant.cashVerified && <CheckIcon className="h-2.5 w-2.5" />}
-                {t(participant.cashVerified ? 'accountsCashVerifiedBadge' : 'accountsCashTipUnconfirmedBadge')}
-              </span>
-            </Tooltip>
-          )}
+              'cash' while paymentMethod isn't) now has a real verification
+              path too, via the cash-tip-sweep feature (2026-12-20) — see
+              useAccounts.ts's verifiedSweptPaymentIds.
+              Badge text picks between two pairs of keys depending on
+              whether the adjacent "אמצעי תשלום" column already says
+              "מזומן" (2026-12-20, explicit user finding — a first attempt
+              that always used the "מזומן,"-prefixed pair produced a visible
+              double "מזומן" for a participant who paid their WHOLE bill in
+              cash, since that column already says it there): when
+              paymentMethod is itself 'cash' (the tip rode the same physical
+              handoff as the full payment), use the shared
+              accountsCashVerifiedBadge/accountsCashTipUnconfirmedBadge —
+              same un-prefixed wording as the cash-total badge above and the
+              two parent-level aggregates. Only when paymentMethod is NOT
+              'cash' (a card-paid bill with a cash-declared tip — the
+              cash-tip-sweep case) does "אמצעי תשלום" read "כרטיס אשראי"
+              instead, so this badge needs its own
+              accountsCashTipVerifiedBadge/accountsCashTipUnverifiedBadge
+              pair that spells out "מזומן," itself, or a viewer can't tell
+              what's being verified. */}
+          {participant.tipPaymentMethod === 'cash' &&
+            (() => {
+              const tipRidesOnNonCashPayment = participant.paymentMethod !== 'cash';
+              const verifiedKey = tipRidesOnNonCashPayment ? 'accountsCashTipVerifiedBadge' : 'accountsCashVerifiedBadge';
+              const unverifiedKey = tipRidesOnNonCashPayment ? 'accountsCashTipUnverifiedBadge' : 'accountsCashTipUnconfirmedBadge';
+              return (
+                <Tooltip content={t(participant.cashVerified ? 'accountsCashTipVerifiedTooltip' : 'accountsCashTipUnconfirmedTooltip')}>
+                  <span
+                    className={`ms-1.5 inline-flex items-center gap-0.5 rounded-full px-1.5 py-0.5 text-[10px] font-bold ${participant.cashVerified ? 'bg-success-soft text-success' : 'bg-warning-soft text-warning'}`}
+                  >
+                    {participant.cashVerified && <CheckIcon className="h-2.5 w-2.5" />}
+                    {t(participant.cashVerified ? verifiedKey : unverifiedKey)}
+                  </span>
+                </Tooltip>
+              );
+            })()}
         </td>
         <td className="px-3 py-2 text-sm text-ink">{participant.paymentMethod ? t(PAYMENT_METHOD_LABEL_KEYS[participant.paymentMethod]) : '—'}</td>
         <td className="px-3 py-2">
@@ -963,9 +986,14 @@ function AccountSummaryRows({ row, expanded, onToggle, isHistory }: { row: Accou
                   // longer contributes to this row's own height, so a
                   // session with few order lines (a short row) would
                   // otherwise let the badge spill over the next session's
-                  // row. Floor, not a fixed height — rows with more order
-                  // lines simply end up taller than this regardless.
-                  style={row.totalCash > 0 ? { minHeight: 64 } : undefined}
+                  // row. `height`, not `minHeight` (2026-12-23 fix — see the
+                  // totalTip cell below for why): on a rowSpan'd <td>,
+                  // Chromium's table layout only treats `height` as a floor;
+                  // `min-height` is measured as having zero effect at all.
+                  // `height` still works as a floor, not a fixed size — a
+                  // row with more order lines simply ends up taller than
+                  // this regardless.
+                  style={row.totalCash > 0 ? { height: 64 } : undefined}
                   rowSpan={rowCount}
                 >
                   {/* The status badge below is absolutely positioned
@@ -1010,10 +1038,28 @@ function AccountSummaryRows({ row, expanded, onToggle, isHistory }: { row: Accou
                 </td>
                 <td
                   className="px-3 py-3 text-sm text-ink"
-                  // Same row-height guard as totalCash above — the tip
-                  // breakdown has one more line (cash/credit/status vs. just
-                  // a status badge), hence the taller floor.
-                  style={row.totalDeclaredCashTip > 0 ? { minHeight: 96 } : undefined}
+                  // Same row-height guard as totalCash above — reported live
+                  // 2026-12-23: the "לא מאומת" pill rendered ~17px past this
+                  // cell's own bottom edge (and past the table's own bottom
+                  // edge). Root-caused via a Puppeteer measurement against
+                  // the real account rather than guessed: two compounding
+                  // issues, not one. (1) `minHeight: 96` had ZERO effect —
+                  // confirmed directly (getComputedStyle still read
+                  // minHeight:96 while the rendered/offset height stayed at
+                  // the content's natural 94px): Chromium's table-layout
+                  // algorithm doesn't honor `min-height` on a rowSpan'd
+                  // <td>, only plain `height` (verified live: swapping to
+                  // `height` on the same element actually grew it). (2) this
+                  // cell's default vertical-align:middle centers the
+                  // one-line flow content (the ₪ amount) within the full
+                  // rowSpan height, which eats into the room below it that
+                  // the absolutely-positioned breakdown needs — so the
+                  // needed cell height isn't just the breakdown's own
+                  // measured height (~54px), it's 24 + 2× that (~131px),
+                  // because half of any extra height added gets "spent"
+                  // pushing the centered amount down rather than growing the
+                  // room below it. 136 keeps a few px of slack.
+                  style={row.totalDeclaredCashTip > 0 ? { height: 136 } : undefined}
                   rowSpan={rowCount}
                 >
                   {/* Same absolute-positioning technique as totalCash above
@@ -1171,6 +1217,21 @@ export function AccountsScreen({ session, restaurantId, tables }: Props) {
   // instead of bar and table sessions being mixed into one list. Each
   // location tab keeps its own independent open/history choice above.
   const [locationTab, setLocationTab] = useState<'tables' | 'bar'>('tables');
+
+  // Scroll back to the top on every mainTab/locationTab switch (2026-12-20,
+  // real bug found live — the "app-wide" scroll-reset Dashboard.tsx's own
+  // identical effect already applies on its OWN top-level tab switch (see
+  // that component's own comment) never covered THIS screen's two nested
+  // sub-tabs: switching from "פתוחים כעת" to "היסטוריה" (or between
+  // "שולחנות"/"בר") is just a conditional re-render inside the same
+  // mounted AccountsScreen, so the browser has no reason of its own to
+  // reset scroll position — whatever scrollTop the previous sub-tab was
+  // left at (e.g. scrolled deep into a long open-accounts list) carried
+  // over into the next sub-tab's usually-shorter content, often landing
+  // the browser's own scroll clamp at its new bottom instead of the top.
+  useEffect(() => {
+    window.scrollTo({ top: 0 });
+  }, [mainTab, locationTab]);
 
   // Period filter — only shown/applied on the "היסטוריה" tab, by closed_at
   // (closing/payment date, not opened_at — per explicit correction: a

@@ -141,7 +141,15 @@ function ApprovedDashboard({
   const { ingredients, purchaseOrders, refresh: refreshInventory } = useInventory(restaurant.id);
   const { totalMonthlyOverhead, dishesSoldInWindow } = useOverheadExpenses(restaurant.id);
   const { items: orderItems, refresh: refreshOrders } = useOrders(restaurant.id);
-  const { calls: waiterCalls, refresh: refreshWaiterCalls, resolve: resolveWaiterCall, confirmCashPayment } = useWaiterCalls(restaurant.id);
+  const {
+    calls: waiterCalls,
+    refresh: refreshWaiterCalls,
+    resolve: resolveWaiterCall,
+    confirmCashPayment,
+    confirmCashTipSweep,
+    checkAccountVerification,
+    cancelCall: cancelWaiterCall,
+  } = useWaiterCalls(restaurant.id);
   const { staff, refresh: refreshStaff } = useStaff(restaurant.id);
   const { tables, refresh: refreshTables } = useTables(restaurant.id);
   const { notifications: staffNotifications, markRead: markNotificationRead } = useNotifications(restaurant.id, session.user.id);
@@ -371,7 +379,7 @@ function ApprovedDashboard({
       onTabChange={setTab}
       hasBar={tables.some((table) => table.table_type === 'bar' && !table.archived_at)}
       lowStockCount={lowStock.length}
-      openServiceCallsCount={waiterCalls.filter((c) => c.status !== 'resolved').length}
+      openServiceCallsCount={waiterCalls.filter((c) => c.status === 'open').length}
       tabNotificationCounts={tabNotificationCounts}
       notifications={notifications}
       onSignOut={() => void supabase.auth.signOut()}
@@ -478,6 +486,9 @@ function ApprovedDashboard({
           restaurantAddress={restaurant.address ?? undefined}
           onResolve={resolveWaiterCall}
           onConfirmCashPayment={confirmCashPayment}
+          onConfirmCashTipSweep={confirmCashTipSweep}
+          onCheckAccountVerification={checkAccountVerification}
+          onCancelCall={cancelWaiterCall}
         />
       )}
 

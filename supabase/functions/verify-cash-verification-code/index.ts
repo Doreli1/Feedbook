@@ -106,7 +106,12 @@ Deno.serve(async (req) => {
   if (callError || !call) {
     return errorResponse("NOT_FOUND", "Waiter call not found for this restaurant", 404);
   }
-  if (call.call_type !== "cash_payment" || call.status === "resolved") {
+  // Widened (2026-12-20) to also accept 'cash_tip_sweep' — see
+  // 20261220150000_cash_tip_sweep.sql's own comment: the new table-wide
+  // cash-tip-sweep call reuses this exact same identity-verification step,
+  // never a separate one. Which declarations table the row below goes into
+  // branches on call_type right after.
+  if ((call.call_type !== "cash_payment" && call.call_type !== "cash_tip_sweep") || call.status === "resolved") {
     return errorResponse("NOT_A_PENDING_CASH_PAYMENT_CALL", "This call is not an open cash-payment request", 409);
   }
 
@@ -131,8 +136,16 @@ Deno.serve(async (req) => {
     return errorResponse("STAFF_NOT_FOUND", "This verified account is not an active staff member of this restaurant", 403);
   }
 
+  // Branches by call_type (2026-12-20) — a real 'cash_payment' declaration
+  // goes into cash_payment_declarations exactly as before (untouched); the
+  // new 'cash_tip_sweep' call's declaration goes into the SEPARATE
+  // cash_tip_sweep_declarations table instead (explicit user decision to
+  // keep the two flows' data fully apart) — same row shape either way at
+  // this step (the coins/notes breakdown is filled in later, by whichever
+  // of confirm-cash-payment/confirm-cash-tip-sweep actually finalizes it).
+  const declarationTable = call.call_type === "cash_tip_sweep" ? "cash_tip_sweep_declarations" : "cash_payment_declarations";
   const { data: declaration, error: insertError } = await admin
-    .from("cash_payment_declarations")
+    .from(declarationTable)
     .insert({ waiter_call_id: waiterCallId, restaurant_id: restaurantId, verified_staff_id: targetStaff.staff_id })
     .select("id")
     .single();

@@ -29,6 +29,27 @@ function errorResponse(code: string, message: string, status: number) {
   return jsonResponse({ error: { code, message } }, status);
 }
 
+interface ParticipantAmountComponents {
+  poolable: number;
+  locked: number;
+}
+
+// Mirrors confirm-card-payment's/confirm-cash-payment's own identical
+// helper exactly (duplicated per-function, same convention already used
+// between those two — no shared module path between Edge Functions here).
+async function computeParticipantAmountComponents(
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  admin: any,
+  participantId: string,
+): Promise<ParticipantAmountComponents | null> {
+  const { data, error } = await admin.rpc("calculate_participant_amount_components", { p_participant_id: participantId }).maybeSingle();
+  if (error || !data) {
+    console.error("leave-session: calculate_participant_amount_components failed", error);
+    return null;
+  }
+  return { poolable: Number(data.poolable_amount), locked: Number(data.item_share_locked_amount) };
+}
+
 Deno.serve(async (req) => {
   if (req.method === "OPTIONS") {
     return new Response(null, { headers: CORS_HEADERS });
@@ -87,7 +108,7 @@ Deno.serve(async (req) => {
   // "I am leaving", not "I am closing this out for the table".
   const { data: participant } = await admin
     .from("session_participants")
-    .select("id")
+    .select("id, billed_to_participant_id, account_split_mode")
     .eq("session_id", sessionId)
     .eq("user_id", callerId)
     .is("left_at", null)
@@ -98,18 +119,105 @@ Deno.serve(async (req) => {
 
   // Server-side mirror of the mobile client's own hasNothingToPay gate
   // (AccountScreen.tsx) — never trust a stale client state for something
-  // that ends a diner's presence at the table. A dish can't be ordered
-  // without its own order_items row, so checking order_items alone (not
-  // also order_item_modifiers) is a complete, equivalent check.
-  const { data: openOrderItems } = await admin
-    .from("order_items")
-    .select("id, orders!inner(participant_id, session_id)")
-    .eq("orders.session_id", sessionId)
-    .eq("orders.participant_id", participant.id)
-    .neq("status", "cancelled")
-    .limit(1);
-  if (openOrderItems && openOrderItems.length > 0) {
-    return errorResponse("HAS_PENDING_ORDERS", "An order already exists for this participant in this session", 409);
+  // that ends a diner's presence at the table.
+  //
+  // Real gap found live (2026-12-23, account #392089): this guard used to
+  // check ONLY order_items where THIS participant is the orderer — a
+  // dependent added to someone else's combined account under 'even' split
+  // mode, who never placed an order themselves (a table-mate ordered a
+  // dish "for both of us"), sailed straight through with zero rows found,
+  // even though joining the split gave them a real, nonzero share of the
+  // combined bill. They could tap "סיום ביקור" and leave with left_at set,
+  // never generating a payment for their share — the group's own pool
+  // (confirm-card-payment/confirm-cash-payment) would then just resettle
+  // onto whoever's left, silently shifting the cost onto a table-mate who
+  // never agreed to cover it. Fixed: mirrors confirm-card-payment's own
+  // group-pooling math exactly (groupAnchorId/allMembers/combinedPoolable/
+  // effectiveSplitMode — see that function's own comments for the full
+  // reasoning) instead of a bare order_items lookup, so the real payable
+  // amount — not just "did I personally place an order" — gates leaving.
+  const groupAnchorId = participant.billed_to_participant_id ?? participant.id;
+  const { data: groupMembers, error: groupMembersError } = await admin
+    .from("session_participants")
+    .select("id")
+    .eq("session_id", sessionId)
+    .eq("billed_to_participant_id", groupAnchorId)
+    .is("left_at", null);
+  if (groupMembersError) {
+    console.error("leave-session: group members lookup failed", groupMembersError);
+    return errorResponse("INTERNAL_ERROR", "Failed to look up the combined account's members", 500);
+  }
+  let anchorSplitMode: string | null = participant.account_split_mode ?? null;
+  if (participant.billed_to_participant_id) {
+    const { data: anchorRow, error: anchorError } = await admin
+      .from("session_participants")
+      .select("account_split_mode")
+      .eq("id", groupAnchorId)
+      .maybeSingle();
+    if (anchorError || !anchorRow) {
+      console.error("leave-session: anchor lookup failed", anchorError);
+      return errorResponse("INTERNAL_ERROR", "Failed to look up the account owner", 500);
+    }
+    anchorSplitMode = anchorRow.account_split_mode ?? null;
+  }
+  const hasBillingGroup = (groupMembers?.length ?? 0) > 0;
+  const isDependent = participant.billed_to_participant_id !== null;
+  const effectiveSplitMode: "even" | "full" = anchorSplitMode === "full" ? "full" : "even";
+
+  const ownComponents = await computeParticipantAmountComponents(admin, participant.id);
+  if (ownComponents === null) {
+    return errorResponse("INTERNAL_ERROR", "Failed to compute the amount due", 500);
+  }
+
+  let payableAmount: number;
+  if (!hasBillingGroup) {
+    payableAmount = ownComponents.poolable + ownComponents.locked;
+  } else {
+    // groupAnchorId must be added explicitly: when the caller is a
+    // dependent, the anchor's own row has billed_to_participant_id = null,
+    // so it never matches the groupMembers query above (which only ever
+    // returns the anchor's dependents) — omitting it here silently dropped
+    // the anchor's own order total from combinedPoolable/combinedLocked
+    // whenever a dependent (not the owner) was the one being evaluated,
+    // recreating this exact bug one level down. A Set dedups the owner
+    // case, where groupAnchorId === participant.id already.
+    const memberIds = Array.from(
+      new Set([groupAnchorId, participant.id, ...(groupMembers ?? []).map((m: { id: string }) => m.id)]),
+    );
+    const componentsById = new Map<string, ParticipantAmountComponents>([[participant.id, ownComponents]]);
+    for (const id of memberIds) {
+      if (componentsById.has(id)) continue;
+      const components = await computeParticipantAmountComponents(admin, id);
+      if (components === null) {
+        return errorResponse("INTERNAL_ERROR", "Failed to compute the amount due", 500);
+      }
+      componentsById.set(id, components);
+    }
+    const combinedPoolable = memberIds.reduce((sum, id) => sum + (componentsById.get(id)?.poolable ?? 0), 0);
+    const combinedLocked = memberIds.reduce((sum, id) => sum + (componentsById.get(id)?.locked ?? 0), 0);
+    if (isDependent && effectiveSplitMode === "full") {
+      // The owner explicitly covers this dependent's whole share under
+      // 'full' mode — same as bill-summary.tsx's own ownerCoversInFull —
+      // so leaving early costs the dependent nothing real; the owner still
+      // owes the full combined total regardless of when they leave.
+      payableAmount = 0;
+    } else if (effectiveSplitMode === "full") {
+      // Caller is the owner — their real payable amount is the whole
+      // combined bill, every member's orders included.
+      payableAmount = combinedPoolable + combinedLocked;
+    } else {
+      // 'even' — caller's fair share of the pooled subtotal, plus their
+      // own locked amount, same formula as AccountScreen.tsx's own
+      // myShareOfCombined and confirm-card-payment's own perSharePoolable.
+      payableAmount = combinedPoolable / memberIds.length + ownComponents.locked;
+    }
+  }
+  if (payableAmount > 0.005) {
+    return errorResponse(
+      hasBillingGroup ? "HAS_UNPAID_BALANCE" : "HAS_PENDING_ORDERS",
+      hasBillingGroup ? "This participant has an unpaid balance in this combined account" : "An order already exists for this participant in this session",
+      409,
+    );
   }
 
   const leftAt = new Date().toISOString();

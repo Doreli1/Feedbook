@@ -526,6 +526,22 @@ const translations = {
     accountsCashVerifiedBadge: 'מאומת',
     accountsCashTotalVerifiedTooltip: 'סכום זה שולם במזומן ואומת מול הסכום לתשלום בפועל, בהליך אימות מזומן על ידי עובד מאומת.',
     accountsCashTipVerifiedTooltip: 'טיפ זה ניתן במזומן ואומת מול הסכום שהוצהר, בהליך אימות מזומן על ידי עובד מאומת.',
+    // Participant-level TIP badge only (2026-12-20, explicit user request) —
+    // DOES repeat "מזומן", unlike accountsCashVerifiedBadge/
+    // accountsCashTipUnconfirmedBadge above. That 2026-12-19 decision to omit
+    // it assumed the adjacent "אמצעי תשלום" column always already said
+    // "מזומן" whenever this badge could appear — true until the cash-tip-
+    // sweep feature (2026-12-20) made a cash-declared TIP possible on an
+    // otherwise CREDIT-CARD-paid bill: that column now reads "כרטיס אשראי"
+    // right beside this badge, so without its own "מזומן," prefix a viewer
+    // can't tell the badge is about the tip's cash handoff, not the (already
+    // non-cash) bill payment itself. Used only for the tip column's own
+    // badge (AccountsScreen.tsx, participant.tipPaymentMethod === 'cash'
+    // block) — the cash-TOTAL badge just above it, and both parent-level
+    // aggregate badges, keep the un-prefixed wording above: those only ever
+    // show when the thing they're attached to is itself already cash.
+    accountsCashTipVerifiedBadge: 'מזומן, מאומת',
+    accountsCashTipUnverifiedBadge: 'מזומן, לא מאומת',
     // Replaced the old single-sentence note with a simpler labeled
     // breakdown (2026-12-19, explicit user request) — same underlying
     // totalDeclaredCashTip/totalTip split as before, just presented as
@@ -599,13 +615,44 @@ const translations = {
     serviceSubtitle: 'מענה לקריאות שירות של סועדים בזמן אמת, לצד תיעוד וטיפול באי-התאמות בהזמנה — מנה שהוחזרה, ביטול עסקה וכדומה.',
     serviceCallsSubTab: 'קריאות שירות',
     nonConformancesSubTab: 'אי-התאמות',
+    // New sub-tab (2026-12-23, explicit user request): every cash_payment/
+    // cash_tip_sweep call — open or resolved — now lives here exclusively,
+    // never under serviceCallsSubTab, and its own history below is never
+    // restricted to today (unlike serviceHistoryHeading's own "today only"
+    // scope) — the user explicitly wants every cash declaration kept for
+    // documentation, not just today's.
+    cashDeclarationsSubTab: 'הצהרת מזומנים',
+    // Warm subtitle text (2026-12-25, explicit user request) — replaces
+    // serviceSubtitle in the shared header slot only while this sub-tab is
+    // active; no separate heading/card (an earlier version had both, the
+    // user asked to drop that in favor of reusing the existing subtitle line).
+    cashDeclarationsIntroBody:
+      'אתם יכולים לעקוב בקלות אחרי כל גבייה של כסף מזומן במסעדה — בין אם סועד משלם את מלוא החשבון במזומן ובין אם נותר רק טיפ מצטבר לאיסוף. לכל רשומה פתוחה אפשר לאמת בלחיצה את זהות העובד שגובה את הכסף ואת הסכום בפועל, ולשמור כך על בקרה נוחה ומסודרת. טיפ קטן: ברגע שעובד אימת את זהותו לחשבון מסוים, אין צורך לאמת שוב באותו חשבון בחצי השעה הקרובה — כדי לחסוך לכם זמן יקר. כל רשומה שכבר טופלה ממשיכה להישמר למטה, בטבלת ההיסטוריה, עם כל הפרטים לתיעוד מסודר.',
+    cashDeclarationsOpenHeading: 'הצהרות מזומן פתוחות',
+    cashDeclarationsOpenEmpty: 'אין הצהרות מזומן פתוחות.',
+    cashDeclarationsHistoryHeading: 'היסטוריית הצהרות מזומן',
+    cashDeclarationsHistoryEmpty: 'אין היסטוריית הצהרות מזומן.',
     serviceCallStatusOpen: 'פתוחה',
     serviceCallStatusResolved: 'טופלה',
     serviceCallResolveAction: 'סימון כטופל',
     serviceCallResolveForbidden: 'רק איש צוות בתפקיד מלצר רשאי לסמן קריאה כטופלה.',
+    // Cancel/edit for an open cash declaration only (2026-12-23, explicit
+    // user request — manager-only, see cancel-waiter-call/edit-waiter-
+    // call-reason Edge Functions' own comments).
+    serviceCallStatusCancelled: 'בוטלה',
+    serviceCallCancelAction: 'ביטול',
+    serviceCallCancelForbidden: 'רק איש צוות בתפקיד מלצר או מנהל פעיל רשאי לבטל הצהרת מזומן.',
+    serviceCallCancelConfirmTitle: 'לבטל את ההצהרה?',
+    serviceCallCancelConfirmDescription: 'הקריאה תסומן כמבוטלת ותישמר בהיסטוריה, ולא תידרש לגביה פעולה נוספת.',
+    serviceCallCancelConfirmAction: 'בטל הצהרה',
     // Cash-payment call type (2026-11-08, real feature — see
     // useWaiterCalls.ts's own comment on KitchenWaiterCall.callType).
     serviceCallTypeCashPayment: 'תשלום במזומן',
+    // Table-wide cash-tip sweep (2026-12-20, real feature — see
+    // useWaiterCalls.ts's own comment on KitchenWaiterCall.callType).
+    // Renamed from 'איסוף מזומן מצטבר' (2026-12-23, explicit user request)
+    // — same feature/flow, clearer label once grouped under GroupedCashSection.
+    serviceCallTypeCashTipSweep: 'טיפ מזומן מצטבר',
     serviceConfirmCashPaymentAction: 'אשר קבלת תשלום',
     serviceConfirmCashPaymentFailed: 'רק איש צוות בתפקיד מלצר רשאי לאשר תשלום במזומן.',
     serviceOpenCallsHeading: 'קריאות פתוחות',
@@ -626,9 +673,20 @@ const translations = {
     cashVerificationVerifyAction: 'אמת קוד',
     cashVerificationVerifying: 'מאמת...',
     cashVerificationResendAction: 'שלח קוד מחדש',
+    // Per-account identity-verification reuse (2026-12-24, explicit user
+    // request — "שכל אימות של עובד... תתבצע פעם אחת פר מספר חשבון כללי").
+    // Shown only when check-cash-account-verification skipped the email/code
+    // steps because the SAME staff member already verified another record
+    // on this account within the last 30 minutes.
+    cashVerificationCheckingNote: 'בודק אימות קיים...',
+    cashVerificationReusedNote: 'זוהה אימות זהות קיים לחשבון זה — לא נדרש קוד נוסף',
     cashVerificationVerifiedStaffLabel: 'עובד מאמת',
     cashVerificationBillAmountLabel: 'סכום חשבון',
     cashVerificationTipAmountLabel: 'סכום טיפ',
+    // Table-wide cash-tip sweep (2026-12-20) — the single consolidated
+    // amount CashVerificationModal.tsx shows instead of the bill+tip pair
+    // above, only for a 'cash_tip_sweep' call.
+    cashVerificationSweepAmountLabel: 'סכום מזומן לאיסוף',
     cashVerificationCoinsLabel: 'מטבעות',
     cashVerificationBillsLabel: 'שטרות',
     cashVerificationMismatchError: 'סכום המטבעות והשטרות חייב להיות שווה לסכום הכולל',
@@ -645,6 +703,24 @@ const translations = {
     // general bill, including for cash, since cash tips go into a separate
     // tip box — see get-waiter-call-amounts/index.ts's own comment).
     serviceColumnTable: 'שולחן',
+    // Split out of serviceColumnDetails (2026-12-23, explicit user
+    // request) — the type badge (cash payment/cash tip sweep) now gets its
+    // own column, leaving serviceColumnDetails for the free-text reason
+    // only.
+    serviceColumnTopic: 'נושא',
+    // GroupedCashSection's own nested-table first column (2026-12-23,
+    // explicit user request) — replaces serviceColumnTable/serviceColumnTopic
+    // once a record sits inside a per-table accordion group (both already
+    // shown by the group's own header), showing instead which billing
+    // account (table_sessions row) that specific record belongs to.
+    serviceColumnAccountNumber: 'מס\' חשבון',
+    // Cash-declarations account-hierarchy parent row (2026-12-23, explicit
+    // user request — "בטבלת האב תוסיף לצד החשבון הכללי גם תאריך").
+    serviceColumnAccountDate: 'תאריך',
+    // Parent-row "X/Y diners paid" column (2026-12-24, explicit user
+    // request — "כמות הסועדים ששילמו מתוך הכלל", summed across both
+    // topics). Order confirmed with the user: paid/total.
+    serviceColumnDinersPaid: 'סועדים ששילמו',
     serviceColumnDetails: 'פירוט',
     serviceColumnElapsed: 'זמן',
     serviceColumnGeneralAmount: 'חשבון כללי',
@@ -652,6 +728,28 @@ const translations = {
     serviceColumnTotalAmount: 'סה"כ',
     serviceColumnStatus: 'סטטוס',
     serviceColumnAction: 'פעולה',
+    serviceCashAccountExpandLabel: 'הצג פירוט הצהרות לפי נושא',
+    // Dedicated resolver-name column in the child table (2026-12-24,
+    // explicit user request — moved out from under the status pill into its
+    // own column, "פעולה" itself left untouched). Header only; the cell
+    // itself just shows the name (or nothing for an open/unresolved row).
+    serviceColumnVerifiedBy: 'אומת ע"י',
+    // Account-level verification status column, parent row (2026-12-24,
+    // explicit user request — same at-least-one-unverified-flips-the-whole-
+    // thing-unverified rule as useAccounts.ts's own anyCashUnverified/
+    // anyCashTipUnverified, extended to three values since an account can
+    // have either or both of the two cash topics: "partial" only when BOTH
+    // topics are present and they disagree).
+    serviceColumnVerificationStatus: 'סטטוס',
+    serviceAccountStatusVerified: 'מאומת',
+    serviceAccountStatusPartial: 'מאומת חלקית',
+    serviceAccountStatusUnverified: 'לא מאומת',
+    // Disabled-button note for an open cash_tip_sweep record (2026-12-24,
+    // explicit user request) — a sweep is only ever created once its whole
+    // session has already closed, so this is a defensive guard (always true
+    // today) rather than a state staff will actually see often; kept so the
+    // rule holds even if that creation-time precondition ever changes.
+    serviceCashTipSweepAwaitingSessionClose: 'ממתינים לסגירת כל החשבונות בשולחן לפני איסוף הטיפ המצטבר',
     serviceAmountNotApplicable: '—',
     serviceHistoryHeading: 'היסטוריה',
     serviceHistoryEmpty: 'אין קריאות שטופלו היום.',
@@ -1366,6 +1464,8 @@ const translations = {
     accountsCashVerifiedBadge: 'Verified',
     accountsCashTotalVerifiedTooltip: 'This amount was paid in cash and verified against the real amount due, through the cash-verification procedure by a verified staff member.',
     accountsCashTipVerifiedTooltip: 'This tip was given in cash and verified against the declared amount, through the cash-verification procedure by a verified staff member.',
+    accountsCashTipVerifiedBadge: 'Cash, verified',
+    accountsCashTipUnverifiedBadge: 'Cash, not verified',
     accountsTipCashBreakdownLabel: 'Cash',
     accountsTipCreditBreakdownLabel: 'Credit',
     accountsNoEventsYet: 'No payment events recorded for this visit yet.',
@@ -1426,11 +1526,25 @@ const translations = {
     serviceSubtitle: 'Respond to diners’ service calls in real time, and document and handle order discrepancies — a returned dish, a cancelled transaction, and the like.',
     serviceCallsSubTab: 'Service calls',
     nonConformancesSubTab: 'Discrepancies',
+    cashDeclarationsSubTab: 'Cash declarations',
+    cashDeclarationsIntroBody:
+      "You can easily keep track of every cash collection in the restaurant — whether a diner is paying their whole bill in cash, or there's just an accumulated tip left to collect. For any open record, you can verify the staff member's identity and the actual amount with a click, keeping things under neat, easy control. A little tip: once a staff member has verified their identity for a given account, there's no need to verify again on that same account for the next half hour — to save you precious time. Every handled record keeps living below, in the history table, with all the details, for tidy record-keeping.",
+    cashDeclarationsOpenHeading: 'Open cash declarations',
+    cashDeclarationsOpenEmpty: 'No open cash declarations.',
+    cashDeclarationsHistoryHeading: 'Cash declaration history',
+    cashDeclarationsHistoryEmpty: 'No cash declaration history.',
     serviceCallStatusOpen: 'Open',
     serviceCallStatusResolved: 'Resolved',
     serviceCallResolveAction: 'Mark resolved',
     serviceCallResolveForbidden: 'Only an active staff member with the waiter role can mark a call as resolved.',
+    serviceCallStatusCancelled: 'Cancelled',
+    serviceCallCancelAction: 'Cancel',
+    serviceCallCancelForbidden: 'Only an active staff member with the waiter or manager role can cancel a cash declaration.',
+    serviceCallCancelConfirmTitle: 'Cancel this declaration?',
+    serviceCallCancelConfirmDescription: 'The call will be marked cancelled and kept in history — no further action will be needed for it.',
+    serviceCallCancelConfirmAction: 'Cancel declaration',
     serviceCallTypeCashPayment: 'Cash payment',
+    serviceCallTypeCashTipSweep: 'Cumulative cash tip',
     serviceConfirmCashPaymentAction: 'Confirm payment received',
     serviceConfirmCashPaymentFailed: 'Only an active staff member with the waiter role can confirm a cash payment.',
     serviceOpenCallsHeading: 'Open calls',
@@ -1445,9 +1559,12 @@ const translations = {
     cashVerificationVerifyAction: 'Verify code',
     cashVerificationVerifying: 'Verifying...',
     cashVerificationResendAction: 'Resend code',
+    cashVerificationCheckingNote: 'Checking for an existing verification...',
+    cashVerificationReusedNote: 'An existing identity verification was found for this account — no extra code needed',
     cashVerificationVerifiedStaffLabel: 'Verified employee',
     cashVerificationBillAmountLabel: 'Bill amount',
     cashVerificationTipAmountLabel: 'Tip amount',
+    cashVerificationSweepAmountLabel: 'Cash to collect',
     cashVerificationCoinsLabel: 'Coins',
     cashVerificationBillsLabel: 'Notes',
     cashVerificationMismatchError: 'Coins + notes must add up to the total amount',
@@ -1461,6 +1578,10 @@ const translations = {
     cashVerificationDeclarationExpiredError: 'The verification has expired — please verify again and re-enter the breakdown',
     cashVerificationGenericError: 'Something went wrong — try again',
     serviceColumnTable: 'Table',
+    serviceColumnTopic: 'Topic',
+    serviceColumnAccountNumber: 'Account #',
+    serviceColumnAccountDate: 'Date',
+    serviceColumnDinersPaid: 'Diners paid',
     serviceColumnDetails: 'Details',
     serviceColumnElapsed: 'Time',
     serviceColumnGeneralAmount: 'General bill',
@@ -1468,6 +1589,13 @@ const translations = {
     serviceColumnTotalAmount: 'Total',
     serviceColumnStatus: 'Status',
     serviceColumnAction: 'Action',
+    serviceCashAccountExpandLabel: 'Show declarations by topic',
+    serviceColumnVerifiedBy: 'Verified by',
+    serviceColumnVerificationStatus: 'Status',
+    serviceAccountStatusVerified: 'Verified',
+    serviceAccountStatusPartial: 'Partially verified',
+    serviceAccountStatusUnverified: 'Not verified',
+    serviceCashTipSweepAwaitingSessionClose: 'Waiting for every account at the table to close before the accumulated tip can be collected',
     serviceAmountNotApplicable: '—',
     serviceHistoryHeading: 'History',
     serviceHistoryEmpty: 'No resolved calls today.',

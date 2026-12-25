@@ -27,22 +27,30 @@
 //
 // Combined personal-account billing (2026-11-15, real feature — see
 // 20261115090000_personal_account_members.sql): a diner can add other real
-// table-mates to their own personal account (link-personal-account-members),
-// at which point THIS function settles the whole group in one call instead
-// of just the caller — every participant whose billed_to_participant_id
-// points at the caller is pulled in. The caller picks how the group's
-// combined order is divided via the client-supplied split_mode:
-//   - 'even' (the default, including when split_mode is omitted): the
-//     combined subtotal is divided evenly across every group member
-//     (caller included); each member's own share reflects that equal
-//     slice, with the diner-chosen tip folded only into the caller's own
-//     share — this is one real card transaction either way, bookkept per
-//     member for reporting, not a promise that each friend's own card was
-//     separately charged.
+// table-mates to their own personal account (link-personal-account-members).
+// How much of the group this function actually settles depends on the real
+// account_split_mode on the group ANCHOR's own row (never a client-supplied
+// value — see splitMode's own comment below):
+//   - 'even' (the default): each member, caller included, owes an equal
+//     slice of the combined POOLABLE subtotal (never anything already
+//     locked into a specific item-share) plus their own locked amount —
+//     see combinedPoolable/perSharePoolable's own comments. Real bug found
+//     live 2026-12-20 (account #306126): this used to settle the WHOLE
+//     group in one call the moment ANY member tapped pay, silently marking
+//     every other member paid too even though they'd chosen a different
+//     payment method and never tapped anything themselves. Fixed: this
+//     function now settles ONLY the caller's own share in 'even' mode —
+//     see settleTargetMembers/settleTargetIds below — while still computing
+//     every member's fair share from the whole group, so each member can
+//     independently pay their own slice whenever they tap their own pay
+//     button, by whichever method they choose.
 //   - 'full': the caller's own share covers the ENTIRE combined subtotal
 //     (+ tip); every other member's share records their own real order
 //     value for transparency but amount_paid stays 0 — they were treated,
-//     not separately charged.
+//     not separately charged. UNCHANGED by the 2026-12-20 fix above — this
+//     really is one payment settling the whole group, by explicit design
+//     (the owner chose to cover everyone), and only the owner can ever
+//     trigger it (see the FULL_MODE_REQUIRES_OWNER guard below).
 // A caller with no group (the common/default case — nobody added) hits
 // neither branch meaningfully: allMembers is just [caller], so every sum
 // below collapses back to exactly the original single-participant amounts.
@@ -103,6 +111,10 @@ interface GroupMember {
   sub_account_number: string | null;
   bar_ticket_number: number | null;
   review_verification_code: string | null;
+  // Only ever populated (and only ever meaningful) on the group ANCHOR's
+  // own row — see splitMode's own comment below. Absent on plain group-
+  // member rows fetched without this column.
+  account_split_mode?: string | null;
 }
 
 // "Split this item with table-mates" Phase 2 (2026-12-08) — replaces the
@@ -130,19 +142,166 @@ async function computeParticipantAmountComponents(
   return { poolable: Number(data.poolable_amount), locked: Number(data.item_share_locked_amount) };
 }
 
-// Simple one-number wrapper (the "everyone else settled" loop only ever
-// needs to know if someone owes anything at all, not the breakdown).
-async function computeParticipantAmountDue(
+// Real gap found live (2026-12-23, account #392089, explicit user report):
+// the "everyone else settled" loop below used to read a participant's bare
+// personal order/item-share total (calculate_participant_amount_due) to
+// decide whether they owe anything at all — so a dependent added to
+// someone else's combined account under 'even' split mode, who never
+// placed an order themselves (a table-mate ordered a dish "for both of
+// us"), always read as owing 0 and skipped the real paid-share check
+// entirely. The caller's own payment (settling only their own slice under
+// 'even' mode — see settleTargetIds's own comment above) then looked like
+// "everyone else is settled" and closed the WHOLE table session while the
+// dependent's real, nonzero pooled share was still completely unpaid —
+// confirmed live: Uri paid his own share, the session closed and the
+// table flipped to "awaiting_cleaning", and Dor was left with a real
+// 117 ₪ + 6 ₪ tip debt and no way to even reconnect to the table. Fixed:
+// mirrors AccountScreen.tsx's own myPayableAmount / leave-session's own
+// identical fix exactly — each OTHER participant's real payable amount now
+// accounts for whatever combined billing group THEY are in (which may be a
+// completely different group than the caller's own), not just their bare
+// personal order total.
+async function computeRealPayableAmount(
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   admin: any,
+  sessionId: string,
   participantId: string,
 ): Promise<number | null> {
-  const { data, error } = await admin.rpc("calculate_participant_amount_due", { p_participant_id: participantId });
-  if (error || data === null) {
-    console.error("confirm-card-payment: calculate_participant_amount_due failed", error);
+  const { data: row, error: rowError } = await admin
+    .from("session_participants")
+    .select("id, billed_to_participant_id, account_split_mode")
+    .eq("id", participantId)
+    .maybeSingle();
+  if (rowError || !row) {
+    console.error("confirm-card-payment: computeRealPayableAmount participant lookup failed", rowError);
     return null;
   }
-  return Number(data);
+  const ownComponents = await computeParticipantAmountComponents(admin, participantId);
+  if (ownComponents === null) return null;
+
+  const groupAnchorId = row.billed_to_participant_id ?? row.id;
+  const { data: groupMembers, error: groupMembersError } = await admin
+    .from("session_participants")
+    .select("id")
+    .eq("session_id", sessionId)
+    .eq("billed_to_participant_id", groupAnchorId);
+  if (groupMembersError) {
+    console.error("confirm-card-payment: computeRealPayableAmount group lookup failed", groupMembersError);
+    return null;
+  }
+  const hasBillingGroup = (groupMembers?.length ?? 0) > 0;
+  if (!hasBillingGroup) {
+    return ownComponents.poolable + ownComponents.locked;
+  }
+
+  const isDependent = row.billed_to_participant_id !== null;
+  let anchorSplitMode: string | null = row.account_split_mode ?? null;
+  if (isDependent) {
+    const { data: anchorRow, error: anchorError } = await admin
+      .from("session_participants")
+      .select("account_split_mode")
+      .eq("id", groupAnchorId)
+      .maybeSingle();
+    if (anchorError || !anchorRow) {
+      console.error("confirm-card-payment: computeRealPayableAmount anchor lookup failed", anchorError);
+      return null;
+    }
+    anchorSplitMode = anchorRow.account_split_mode ?? null;
+  }
+  const effectiveSplitMode: "even" | "full" = anchorSplitMode === "full" ? "full" : "even";
+  // Owner explicitly covers this dependent's whole share under 'full' mode
+  // (same as bill-summary.tsx's own ownerCoversInFull) — they genuinely owe
+  // nothing themselves, regardless of the group's combined total.
+  if (isDependent && effectiveSplitMode === "full") return 0;
+
+  // groupAnchorId must be added explicitly: when participantId is a
+  // dependent, the anchor's own row has billed_to_participant_id = null, so
+  // it never matches the groupMembers query above (which only ever returns
+  // the anchor's dependents) — omitting it here silently dropped the
+  // anchor's own order total from combinedPoolable/combinedLocked whenever
+  // this function was asked about a dependent rather than the owner,
+  // recreating this exact bug one level down (e.g. the everyoneElseSettled
+  // loop below calling this for a dependent "other" participant would
+  // still read their share as 0). A Set dedups the owner case, where
+  // groupAnchorId === participantId already.
+  const memberIds = Array.from(
+    new Set([groupAnchorId, participantId, ...(groupMembers ?? []).map((m: { id: string }) => m.id)]),
+  );
+  const componentsById = new Map<string, ParticipantAmountComponents>([[participantId, ownComponents]]);
+  for (const id of memberIds) {
+    if (componentsById.has(id)) continue;
+    const components = await computeParticipantAmountComponents(admin, id);
+    if (components === null) return null;
+    componentsById.set(id, components);
+  }
+  const combinedPoolable = memberIds.reduce((sum, id) => sum + (componentsById.get(id)?.poolable ?? 0), 0);
+  if (effectiveSplitMode === "full") {
+    // Caller is the owner — their real payable amount is the whole
+    // combined bill, every member's orders included.
+    const combinedLocked = memberIds.reduce((sum, id) => sum + (componentsById.get(id)?.locked ?? 0), 0);
+    return combinedPoolable + combinedLocked;
+  }
+  // 'even' — this participant's fair share of the pooled subtotal, plus
+  // their own locked amount, same formula as AccountScreen.tsx's own
+  // myShareOfCombined and this function's own perSharePoolable above.
+  return combinedPoolable / memberIds.length + ownComponents.locked;
+}
+
+// Table-wide cash-tip sweep (2026-12-20, real feature — see
+// 20261220150000_cash_tip_sweep.sql's own comment for the full story).
+// Called once, right after a table session's own "everyone else settled"
+// check above just closed it — the only moment "the whole physical table is
+// done" is well-defined. Sweeps up every still-unverified cash tip that
+// rode along with a CARD payment on this session (tipGivenInCash, this
+// function's own amountDue/shareRows above) into ONE consolidated waiter
+// call, never a per-diner one — the existing "diner pays the whole bill in
+// cash" flow (call-waiter -> confirm-cash-payment) is untouched and its own
+// cash tips (payments.payment_method = 'cash') are deliberately excluded
+// here, since those are already verified via cash_payment_declarations.
+// Shared verbatim (same query, same shape) with confirm-cash-payment/
+// index.ts's own identically-named function — this codebase has no shared
+// Edge Function module convention to hang a single copy off of, same as
+// every other helper duplicated between these two files already.
+async function createCashTipSweepCallIfNeeded(
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  admin: any,
+  sessionId: string,
+  tableId: string,
+  callerName: string,
+): Promise<void> {
+  const { data: unverifiedCashTipShares } = await admin
+    .from("payment_participant_shares")
+    .select("tip_amount, payment_id, payments!inner(session_id, payment_method)")
+    .eq("payments.session_id", sessionId)
+    .eq("payments.payment_method", "credit_card")
+    .eq("tip_payment_method", "cash");
+  const { data: existingSweepCalls } = await admin
+    .from("waiter_calls")
+    .select("cash_tip_sweep_payment_ids")
+    .eq("session_id", sessionId)
+    .eq("call_type", "cash_tip_sweep");
+  const alreadySweptIds = new Set(
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    (existingSweepCalls ?? []).flatMap((c: any) => c.cash_tip_sweep_payment_ids ?? []),
+  );
+  const sweepPaymentIds = Array.from(new Set((unverifiedCashTipShares ?? []).map((s: { payment_id: string }) => s.payment_id))).filter(
+    (id) => !alreadySweptIds.has(id),
+  );
+  const sweepAmount = (unverifiedCashTipShares ?? [])
+    .filter((s: { payment_id: string }) => sweepPaymentIds.includes(s.payment_id))
+    .reduce((sum: number, s: { tip_amount: number }) => sum + Number(s.tip_amount), 0);
+  if (sweepPaymentIds.length === 0 || sweepAmount <= 0) return;
+  const { error: sweepCallError } = await admin.from("waiter_calls").insert({
+    session_id: sessionId,
+    table_id: tableId,
+    call_type: "cash_tip_sweep",
+    reason: "טיפים במזומן שהצטברו לאיסוף",
+    cash_tip_sweep_amount: sweepAmount,
+    cash_tip_sweep_payment_ids: sweepPaymentIds,
+  });
+  if (sweepCallError) {
+    console.error(`${callerName}: failed to create cash-tip-sweep call`, sweepCallError);
+  }
 }
 
 Deno.serve(async (req) => {
@@ -224,10 +383,6 @@ Deno.serve(async (req) => {
   // self-declared signal, never an enforced one). Only meaningful while
   // there's an actual tip to deliver one way or the other.
   const tipGivenInCash = body?.tip_given_in_cash === true && (tipPercent !== null ? tipPercent > 0 : flatTipAmount > 0);
-  // Group split choice (2026-11-15) — only meaningful once a real group
-  // exists below; defaults to 'even' when omitted or unrecognized, matching
-  // the mobile client's own default-selected value.
-  const splitMode: "even" | "full" = body?.split_mode === "full" ? "full" : "even";
 
   // Caller must be a real participant of this session — same pattern as
   // call-waiter's own check. This IS the "cash_payment_participant_id would
@@ -237,7 +392,7 @@ Deno.serve(async (req) => {
   // genuinely billed to it — never an arbitrary id the client could pass).
   const { data: participant, error: participantError } = await admin
     .from("session_participants")
-    .select("id, session_id, user_id, sub_account_number, bar_ticket_number, review_verification_code, billed_to_participant_id")
+    .select("id, session_id, user_id, sub_account_number, bar_ticket_number, review_verification_code, billed_to_participant_id, account_split_mode")
     .eq("session_id", sessionId)
     .eq("user_id", callerId)
     .maybeSingle();
@@ -291,7 +446,7 @@ Deno.serve(async (req) => {
   if (participant.billed_to_participant_id) {
     const { data: anchorRow, error: anchorError } = await admin
       .from("session_participants")
-      .select("id, user_id, sub_account_number, bar_ticket_number, review_verification_code")
+      .select("id, user_id, sub_account_number, bar_ticket_number, review_verification_code, account_split_mode")
       .eq("id", groupAnchorId)
       .maybeSingle();
     if (anchorError || !anchorRow) {
@@ -302,6 +457,39 @@ Deno.serve(async (req) => {
   }
   const allMembers: GroupMember[] = participant.billed_to_participant_id ? [anchorParticipant, ...(groupMembers ?? [])] : [participant, ...(groupMembers ?? [])];
   const allMemberIds = allMembers.map((m) => m.id);
+
+  // Real bug found live 2026-12-20 (account #306126) — this used to trust
+  // the client's own body.split_mode outright, the one place in this whole
+  // feature that didn't read the authoritative session_participants.
+  // account_split_mode column the way confirm-cash-payment's own identical
+  // group logic already correctly does. Always the group ANCHOR's own
+  // column (set only by them, via set_account_split_mode) — never the
+  // literal caller's own row when the two differ, same as groupAnchorId
+  // itself just above.
+  const splitMode: "even" | "full" = anchorParticipant.account_split_mode === "full" ? "full" : "even";
+
+  // Defense in depth (2026-12-20) — the client already hides the pay button
+  // entirely for a dependent under 'full' mode (bill-summary.tsx's own
+  // ownerCoversInFull), but this money path shouldn't rely on that alone: a
+  // direct call from a non-owner while 'full' mode is active would
+  // otherwise be treated as "the one who covers everyone," crediting THEM
+  // with the full combined amount_paid instead of the real owner.
+  if (splitMode === "full" && participant.id !== groupAnchorId) {
+    return errorResponse("FULL_MODE_REQUIRES_OWNER", "Only the account owner can pay while full mode is active", 403);
+  }
+
+  // Who this call actually settles (2026-12-20 fix for the bug above) —
+  // 'full' still settles the WHOLE group in one go, exactly as before (the
+  // owner explicitly covers everyone). 'even' now settles ONLY the caller's
+  // own row: allMembers/combinedPoolable/perSharePoolable/tipByParticipantId
+  // etc. below are still computed across the WHOLE group (every member's
+  // fair share depends on the group's combined total), but the actual
+  // money/status side effects (payment row, shares, left_at, the
+  // already-paid guard, the session-close check, notifications) apply only
+  // to settleTargetMembers — never to a fellow member who hasn't tapped
+  // pay themselves.
+  const settleTargetMembers: GroupMember[] = splitMode === "full" ? allMembers : [participant];
+  const settleTargetIds = settleTargetMembers.map((m) => m.id);
 
   // "Split this item with table-mates" Phase 2 (2026-12-08) — a split can
   // never lock in while it's still changeable: block payment for the WHOLE
@@ -348,13 +536,16 @@ Deno.serve(async (req) => {
   // 16 ₪ tip). The client treats this exact error code as a soft success
   // (see bill-summary.tsx's own comment) so a diner who re-taps pay after
   // already paying still gets the normal "you're done" flow, not a dead
-  // end. Widened (2026-11-15) to the whole combined group — any member
-  // already paid blocks the entire call rather than risking a second,
-  // overlapping payment for part of the same group.
+  // end. Widened (2026-11-15) to the whole combined group under 'full' mode
+  // (any member already paid blocks the entire call, since one payment
+  // settles everyone there). Rescoped (2026-12-20) to settleTargetIds, not
+  // the whole group, under 'even' mode — otherwise one member's own real,
+  // independent payment would wrongly block a fellow group member's own
+  // later, separate payment.
   const { data: existingPaidShares, error: existingPaidError } = await admin
     .from("payment_participant_shares")
     .select("id")
-    .in("participant_id", allMemberIds)
+    .in("participant_id", settleTargetIds)
     .eq("status", "paid")
     .limit(1);
   if (existingPaidError) {
@@ -431,7 +622,14 @@ Deno.serve(async (req) => {
   // Real feature (2026-12-02): a cash-declared tip is never added to the
   // real card charge — see tipGivenInCash's own comment above. The food/
   // drink portion still goes through the card either way.
-  const amountDue = combinedSubtotal + (tipGivenInCash ? 0 : totalTipAmount);
+  // 'full': the one real card charge still covers the WHOLE group, exactly
+  // as before. 'even' (2026-12-20 fix): this charge is only ever the
+  // caller's OWN share now — preTipAmountByParticipantId/tipByParticipantId
+  // already hold each member's own real slice.
+  const amountDue =
+    splitMode === "full"
+      ? combinedSubtotal + (tipGivenInCash ? 0 : totalTipAmount)
+      : preTipAmountByParticipantId.get(participant.id)! + (tipGivenInCash ? 0 : (tipByParticipantId.get(participant.id) ?? 0));
 
   const receiptNumber = generatePlaceholderReceiptNumber();
   const nowIso = new Date().toISOString();
@@ -455,18 +653,18 @@ Deno.serve(async (req) => {
     return errorResponse("INTERNAL_ERROR", "Failed to record the payment", 500);
   }
 
-  // One share per group member (just the caller in the common solo case).
-  // 'even': the combined subtotal is divided equally across every member,
-  // caller included; each member's own tip (tipByParticipantId above) is
-  // now their own real percent-based share, not a flat equal slice of one
-  // combined figure (2026-12-09 correction, see that map's own comment) —
-  // still an equal split per head for a CUSTOM typed amount, same real
-  // fairness fix as 2026-12-03 originally intended ("שניהם צריכים גם לתת
-  // טיפ שווה"). 'full': the caller's share covers everyone's combined
-  // subtotal + their own full tip; every other member's share keeps their
-  // own real subtotal as amount_due (transparency — what they actually
-  // consumed) but amount_paid 0 (no money moved on their behalf).
-  const shareRows = allMembers.map((member) => {
+  // One share row per settleTargetMembers (just the caller in both the
+  // common solo case AND, since 2026-12-20, every 'even'-mode case — see
+  // settleTargetMembers' own comment above). 'even': this collapses to
+  // exactly one row, the caller's own equal POOLABLE share (their own tip —
+  // tipByParticipantId above — is their own real percent-based share, not a
+  // flat equal slice of one combined figure, 2026-12-09 correction). 'full':
+  // unchanged — settleTargetMembers is the whole group there, the caller's
+  // share covers everyone's combined subtotal + their own full tip; every
+  // other member's share keeps their own real subtotal as amount_due
+  // (transparency — what they actually consumed) but amount_paid 0 (no
+  // money moved on their behalf).
+  const shareRows = settleTargetMembers.map((member) => {
     const isCaller = member.id === participant.id;
     const memberLocked = componentsByParticipantId.get(member.id)?.locked ?? 0;
     const memberTip = tipByParticipantId.get(member.id) ?? 0;
@@ -552,8 +750,11 @@ Deno.serve(async (req) => {
   // — tapping it restored the same already-paid session, which on the next
   // disconnect re-triggered the same reminder: a real connect/kick-out loop.
   // A friend paid FOR under 'full' mode is just as done with their visit as
-  // the caller, even though no money moved on their own share.
-  const { error: leftError } = await admin.from("session_participants").update({ left_at: nowIso }).in("id", allMemberIds);
+  // the caller, even though no money moved on their own share. Scoped to
+  // settleTargetIds, not allMemberIds (2026-12-20) — under 'even' mode a
+  // fellow group member who hasn't paid their own share yet is NOT done
+  // with their visit just because the caller paid theirs.
+  const { error: leftError } = await admin.from("session_participants").update({ left_at: nowIso }).in("id", settleTargetIds);
   if (leftError) {
     // The payment itself already succeeded — logged, not surfaced as a
     // failure to diners who already paid correctly.
@@ -570,26 +771,28 @@ Deno.serve(async (req) => {
   // exclusively by bar_close_if_inactive, never by an individual payment.
   // "Settled" mirrors useAccounts.ts's own bottom-up rule exactly: a real
   // paid share, OR genuinely nothing ordered (totalCost 0) — not just
-  // "every participant has SOME share row". Excludes the WHOLE combined
-  // group just settled above (2026-11-15), not just the caller alone.
+  // "every participant has SOME share row". Excludes settleTargetIds, not
+  // the whole allMemberIds group (2026-12-20) — under 'even' mode, a fellow
+  // group member who hasn't independently paid their own share yet must
+  // still be found and correctly block the close below, not be silently
+  // skipped just because they share a combined account with the caller.
   if (!isBarSession) {
     const { data: otherParticipants } = await admin
       .from("session_participants")
       .select("id")
       .eq("session_id", sessionId)
-      .not("id", "in", `(${allMemberIds.join(",")})`);
+      .not("id", "in", `(${settleTargetIds.join(",")})`);
     let everyoneElseSettled = true;
     for (const other of otherParticipants ?? []) {
-      // 2026-12-08: swapped for the item-share-aware wrapper — the real
-      // fix for "owns zero items ⇒ nothing to pay," since a participant can
-      // now owe money purely through an accepted item-share with zero
-      // owned items of their own.
-      const theirSubtotal = await computeParticipantAmountDue(admin, other.id);
+      // 2026-12-08: swapped for the item-share-aware wrapper; 2026-12-23:
+      // swapped again for the billing-group-aware wrapper — see
+      // computeRealPayableAmount's own comment for the full story of why.
+      const theirSubtotal = await computeRealPayableAmount(admin, sessionId, other.id);
       if (theirSubtotal === null) {
         everyoneElseSettled = false;
         break;
       }
-      if (theirSubtotal === 0) continue;
+      if (theirSubtotal <= 0.005) continue;
       const { data: theirPaidShare } = await admin
         .from("payment_participant_shares")
         .select("id, payments!inner(session_id)")
@@ -609,6 +812,7 @@ Deno.serve(async (req) => {
         console.error("confirm-card-payment: failed to close the fully-settled session", closeError);
       } else {
         await admin.from("tables").update({ status: "awaiting_cleaning" }).eq("id", session.table_id);
+        await createCashTipSweepCallIfNeeded(admin, sessionId, session.table_id, "confirm-card-payment");
       }
     }
   }
@@ -617,12 +821,15 @@ Deno.serve(async (req) => {
   // payment, added 2026-11-09 for parity (explicit user request — card
   // payment is instant and self-service, but the diner should see the
   // same confirmation in their own profile's mail icon either way, not
-  // just after a waiter confirms cash). Sent to every settled group member
-  // (2026-11-15), not just the caller — a friend paid FOR needs the same
-  // signal or they'd hit the exact same "open visit" reminder loop the
-  // left_at fix above already exists to prevent.
+  // just after a waiter confirms cash). Sent to every settleTargetMembers
+  // row — the whole group under 'full' mode (2026-11-15: a friend paid FOR
+  // needs the same signal or they'd hit the exact same "open visit"
+  // reminder loop the left_at fix above already exists to prevent), just
+  // the caller under 'even' mode (2026-12-20) — a fellow group member who
+  // hasn't paid yet hasn't actually settled anything and shouldn't be told
+  // they have.
   const { data: restaurant } = await admin.from("restaurants").select("name").eq("id", session.restaurant_id).maybeSingle();
-  for (const member of allMembers) {
+  for (const member of settleTargetMembers) {
     const { data: profile } = await admin.from("user_profiles").select("display_name").eq("user_id", member.user_id).maybeSingle();
     const firstName = (profile?.display_name ?? "").trim().split(/\s+/)[0] || "אורח";
     const personalAccountDisplay = member.bar_ticket_number != null ? String(member.bar_ticket_number).padStart(4, "0") : member.sub_account_number;

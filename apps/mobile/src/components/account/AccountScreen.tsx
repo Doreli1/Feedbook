@@ -1170,7 +1170,6 @@ export function AccountScreen({
   // personally ordered, or who only owes a share of someone ELSE's item,
   // still has something real to pay.
   const personalTotal = computeEffectiveAmountDue(items, participantId ?? '', itemShareRequests);
-  const hasNothingToPay = personalTotal === 0;
 
   // "Split this item with table-mates" — cancel/withdraw (2026-12-06,
   // explicit user request: "אפשרות גם לבטל את השיתוף... ולחזור לחשבון
@@ -1273,6 +1272,19 @@ export function AccountScreen({
   // payable amount.
   const myPayableAmount = !hasBillingGroup ? personalTotal : effectiveSplitMode === 'even' ? myShareOfCombined : combinedGroupSubtotal;
 
+  // Real bug found live (2026-12-23, account #392089): a dependent added to
+  // an even split who never ordered anything personally (Uri ordered the
+  // shared dish himself, quantity 2, "for both of us") kept hasNothingToPay
+  // based on personalTotal alone — true for them (0) even once joining the
+  // split gave them a real 117 ₪ share — so the button offered "סיום ביקור"
+  // instead of "בקשו חשבון" despite the badge beside it (myPayableAmount)
+  // already showing the correct amount. Explicit user request: the action
+  // must follow the same number the badge displays, not a separate,
+  // narrower total. hasNothingToPay now reads myPayableAmount — which
+  // already folds in personalTotal for a diner with no billing group at
+  // all, so a genuinely independent account with no orders is unaffected.
+  const hasNothingToPay = myPayableAmount === 0;
+
   // "End visit without an order" flow (2026-10-19, user request): confirm
   // → pick a reason → personalized success — see leave-session Edge
   // Function for the real server-side action and its own zero-orders
@@ -1295,7 +1307,13 @@ export function AccountScreen({
     if (error) {
       const code = await extractFunctionErrorCode(error);
       setEndVisitReasonOpen(false);
-      setEndVisitErrorMessage(code === 'HAS_PENDING_ORDERS' ? t('endVisitHasPendingOrdersMessage') : t('endVisitFailedMessage'));
+      setEndVisitErrorMessage(
+        code === 'HAS_PENDING_ORDERS'
+          ? t('endVisitHasPendingOrdersMessage')
+          : code === 'HAS_UNPAID_BALANCE'
+            ? t('endVisitHasUnpaidBalanceMessage')
+            : t('endVisitFailedMessage'),
+      );
       return;
     }
     setEndVisitReasonOpen(false);

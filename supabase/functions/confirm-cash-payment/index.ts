@@ -16,27 +16,35 @@
 // item-sharing: an owner who asked to cash-cover a dependent charged only
 // their own raw total, and the dependent was never settled at all — no
 // payment_participant_shares row, no left_at). Ported the exact same
-// groupAnchorId/allMembers shape confirm-card-payment already has: every
-// participant whose billed_to_participant_id points at the anchor
-// (call.cash_payment_participant_id, itself already resolved through
-// call-waiter's own groupAnchorId fix) is pulled in and settled together,
-// in one payments row. Unlike confirm-card-payment, there is no diner-
-// supplied request body here at all (a WAITER invokes this, not the
-// diner) — split_mode is read from the anchor's own
-// session_participants.account_split_mode column instead, which is always
-// trustworthy (the diner already wrote it themselves via
-// set_account_split_mode on bill-summary.tsx):
+// groupAnchorId/allMembers shape confirm-card-payment already has. Unlike
+// confirm-card-payment, there is no diner-supplied request body here at all
+// (a WAITER invokes this, not the diner) — split_mode is read from the real
+// group OWNER's own session_participants.account_split_mode column, which
+// is always trustworthy (the diner already wrote it themselves via
+// set_account_split_mode on bill-summary.tsx). The owner may not be the
+// same row as call.cash_payment_participant_id — see callAnchorParticipant/
+// ownerParticipant's own comments below for why — but the split rule itself
+// is unchanged:
 //   - 'even' (the default): the combined POOLABLE subtotal (never
 //     anything already locked into a specific item-share — see
 //     20261208090000_item_share_amount_due.sql's own comment) is divided
-//     evenly across every group member (anchor included); each member's
+//     evenly across every group member (owner included); each member's
 //     own locked amount, if any, is added back individually afterward.
-//   - 'full': the anchor's own share covers the ENTIRE combined amount
+//     Real bug found live 2026-12-20 (account #306126): this function used
+//     to settle the WHOLE group the moment ANY member's cash call was
+//     confirmed, silently marking a fellow member paid even though they
+//     never filed their own cash request. Fixed: this function now settles
+//     ONLY callAnchorParticipant — whoever this specific call is actually
+//     about — never the rest of the group, in 'even' mode.
+//   - 'full': the owner's own share covers the ENTIRE combined amount
 //     (poolable + every member's own locked amount); every other member's
 //     share records their own real consumption for transparency but
-//     amount_paid stays 0.
+//     amount_paid stays 0. UNCHANGED by the 2026-12-20 fix — call-waiter
+//     always anchors a cash call at the real owner under 'full' mode, so
+//     callAnchorParticipant IS the owner here, and this really does settle
+//     the whole group in one go, by explicit design.
 // An anchor with no group (the common/default case) hits neither branch
-// meaningfully: allMembers is just [anchor], collapsing back to exactly
+// meaningfully: allMembers is just [owner], collapsing back to exactly
 // the original single-participant amount.
 //
 // The real settlement amount is computed server-side via
@@ -113,6 +121,11 @@ interface GroupMember {
   sub_account_number: string | null;
   bar_ticket_number: number | null;
   review_verification_code: string | null;
+  // Only ever populated on the row fetched for call.cash_payment_
+  // participant_id or the real group owner — see ownerParticipant's own
+  // comment below. Absent on plain group-member rows.
+  billed_to_participant_id?: string | null;
+  account_split_mode?: string | null;
 }
 
 interface ParticipantAmountComponents {
@@ -138,17 +151,137 @@ async function computeParticipantAmountComponents(
   return { poolable: Number(data.poolable_amount), locked: Number(data.item_share_locked_amount) };
 }
 
-async function computeParticipantAmountDue(
+// Real gap found live (2026-12-23, account #392089, explicit user report)
+// — see confirm-card-payment/index.ts's own identically-named function for
+// the full story: the "everyone else settled" loop below used to read a
+// participant's bare personal order/item-share total
+// (calculate_participant_amount_due) to decide whether they owe anything
+// at all, so a dependent added to someone else's combined account under
+// 'even' split mode, who never placed an order themselves, always read as
+// owing 0 and skipped the real paid-share check entirely — closing the
+// WHOLE table session while that dependent's real, nonzero pooled share
+// was still completely unpaid. Duplicated verbatim from confirm-card-
+// payment/index.ts, same as every other helper shared between these two
+// files.
+async function computeRealPayableAmount(
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   admin: any,
+  sessionId: string,
   participantId: string,
 ): Promise<number | null> {
-  const { data, error } = await admin.rpc("calculate_participant_amount_due", { p_participant_id: participantId });
-  if (error || data === null) {
-    console.error("confirm-cash-payment: calculate_participant_amount_due failed", error);
+  const { data: row, error: rowError } = await admin
+    .from("session_participants")
+    .select("id, billed_to_participant_id, account_split_mode")
+    .eq("id", participantId)
+    .maybeSingle();
+  if (rowError || !row) {
+    console.error("confirm-cash-payment: computeRealPayableAmount participant lookup failed", rowError);
     return null;
   }
-  return Number(data);
+  const ownComponents = await computeParticipantAmountComponents(admin, participantId);
+  if (ownComponents === null) return null;
+
+  const groupAnchorId = row.billed_to_participant_id ?? row.id;
+  const { data: groupMembers, error: groupMembersError } = await admin
+    .from("session_participants")
+    .select("id")
+    .eq("session_id", sessionId)
+    .eq("billed_to_participant_id", groupAnchorId);
+  if (groupMembersError) {
+    console.error("confirm-cash-payment: computeRealPayableAmount group lookup failed", groupMembersError);
+    return null;
+  }
+  const hasBillingGroup = (groupMembers?.length ?? 0) > 0;
+  if (!hasBillingGroup) {
+    return ownComponents.poolable + ownComponents.locked;
+  }
+
+  const isDependent = row.billed_to_participant_id !== null;
+  let anchorSplitMode: string | null = row.account_split_mode ?? null;
+  if (isDependent) {
+    const { data: anchorRow, error: anchorError } = await admin
+      .from("session_participants")
+      .select("account_split_mode")
+      .eq("id", groupAnchorId)
+      .maybeSingle();
+    if (anchorError || !anchorRow) {
+      console.error("confirm-cash-payment: computeRealPayableAmount anchor lookup failed", anchorError);
+      return null;
+    }
+    anchorSplitMode = anchorRow.account_split_mode ?? null;
+  }
+  const effectiveSplitMode: "even" | "full" = anchorSplitMode === "full" ? "full" : "even";
+  if (isDependent && effectiveSplitMode === "full") return 0;
+
+  // groupAnchorId must be added explicitly — see confirm-card-payment's own
+  // identically-named function for the full story: when participantId is a
+  // dependent, the anchor's own row has billed_to_participant_id = null,
+  // so it never matches the groupMembers query above, silently dropping
+  // the anchor's own order total. A Set dedups the owner case, where
+  // groupAnchorId === participantId already.
+  const memberIds = Array.from(
+    new Set([groupAnchorId, participantId, ...(groupMembers ?? []).map((m: { id: string }) => m.id)]),
+  );
+  const componentsById = new Map<string, ParticipantAmountComponents>([[participantId, ownComponents]]);
+  for (const id of memberIds) {
+    if (componentsById.has(id)) continue;
+    const components = await computeParticipantAmountComponents(admin, id);
+    if (components === null) return null;
+    componentsById.set(id, components);
+  }
+  const combinedPoolable = memberIds.reduce((sum, id) => sum + (componentsById.get(id)?.poolable ?? 0), 0);
+  if (effectiveSplitMode === "full") {
+    const combinedLocked = memberIds.reduce((sum, id) => sum + (componentsById.get(id)?.locked ?? 0), 0);
+    return combinedPoolable + combinedLocked;
+  }
+  return combinedPoolable / memberIds.length + ownComponents.locked;
+}
+
+// Table-wide cash-tip sweep (2026-12-20) — see confirm-card-payment/
+// index.ts's own identically-named function for the full story. Duplicated
+// verbatim, not imported — this codebase has no shared Edge Function module
+// convention, same as every other helper duplicated between these two
+// files already.
+async function createCashTipSweepCallIfNeeded(
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  admin: any,
+  sessionId: string,
+  tableId: string,
+  callerName: string,
+): Promise<void> {
+  const { data: unverifiedCashTipShares } = await admin
+    .from("payment_participant_shares")
+    .select("tip_amount, payment_id, payments!inner(session_id, payment_method)")
+    .eq("payments.session_id", sessionId)
+    .eq("payments.payment_method", "credit_card")
+    .eq("tip_payment_method", "cash");
+  const { data: existingSweepCalls } = await admin
+    .from("waiter_calls")
+    .select("cash_tip_sweep_payment_ids")
+    .eq("session_id", sessionId)
+    .eq("call_type", "cash_tip_sweep");
+  const alreadySweptIds = new Set(
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    (existingSweepCalls ?? []).flatMap((c: any) => c.cash_tip_sweep_payment_ids ?? []),
+  );
+  const sweepPaymentIds = Array.from(new Set((unverifiedCashTipShares ?? []).map((s: { payment_id: string }) => s.payment_id))).filter(
+    (id) => !alreadySweptIds.has(id),
+  );
+  const sweepAmount = (unverifiedCashTipShares ?? [])
+    .filter((s: { payment_id: string }) => sweepPaymentIds.includes(s.payment_id))
+    .reduce((sum: number, s: { tip_amount: number }) => sum + Number(s.tip_amount), 0);
+  if (sweepPaymentIds.length === 0 || sweepAmount <= 0) return;
+  const { error: sweepCallError } = await admin.from("waiter_calls").insert({
+    session_id: sessionId,
+    table_id: tableId,
+    call_type: "cash_tip_sweep",
+    reason: "טיפים במזומן שהצטברו לאיסוף",
+    cash_tip_sweep_amount: sweepAmount,
+    cash_tip_sweep_payment_ids: sweepPaymentIds,
+  });
+  if (sweepCallError) {
+    console.error(`${callerName}: failed to create cash-tip-sweep call`, sweepCallError);
+  }
 }
 
 Deno.serve(async (req) => {
@@ -252,32 +385,70 @@ Deno.serve(async (req) => {
     return errorResponse("ALREADY_RESOLVED", "This call has already been resolved", 409);
   }
 
-  const { data: anchorParticipant, error: anchorError } = await admin
+  // callAnchorParticipant is whoever this SPECIFIC call is about — the
+  // individual who actually filed it (call-waiter's own 2026-12-20 fix: in
+  // 'even' mode that's no longer always the group owner, see that file's
+  // own comment). Real bug found live 2026-12-20 (account #306126): this
+  // used to settle the WHOLE group the moment ANY member's cash call was
+  // confirmed. Fixed below via settleTargetMembers/settleTargetIds — this
+  // function now settles ONLY callAnchorParticipant in 'even' mode.
+  const { data: callAnchorParticipant, error: anchorError } = await admin
     .from("session_participants")
-    .select("id, user_id, sub_account_number, bar_ticket_number, review_verification_code, account_split_mode")
+    .select("id, user_id, sub_account_number, bar_ticket_number, review_verification_code, billed_to_participant_id, account_split_mode")
     .eq("id", call.cash_payment_participant_id)
     .maybeSingle();
-  if (anchorError || !anchorParticipant) {
+  if (anchorError || !callAnchorParticipant) {
     console.error("confirm-cash-payment: anchor lookup failed", anchorError);
     return errorResponse("INTERNAL_ERROR", "Could not find the diner this call is about", 500);
   }
 
+  // The REAL group owner may differ from callAnchorParticipant now (a
+  // dependent's own 'even'-mode cash call is anchored at themselves, not
+  // the owner) — the group's fair-share math and the real, authoritative
+  // split_mode must still come from the owner's own row, never a
+  // dependent's (whose own account_split_mode column is never meaningfully
+  // set). Mirrors confirm-card-payment's own groupAnchorId/anchorParticipant
+  // resolution.
+  const realOwnerId = callAnchorParticipant.billed_to_participant_id ?? callAnchorParticipant.id;
+  let ownerParticipant: GroupMember = callAnchorParticipant;
+  if (callAnchorParticipant.billed_to_participant_id) {
+    const { data: ownerRow, error: ownerError } = await admin
+      .from("session_participants")
+      .select("id, user_id, sub_account_number, bar_ticket_number, review_verification_code, account_split_mode")
+      .eq("id", realOwnerId)
+      .maybeSingle();
+    if (ownerError || !ownerRow) {
+      console.error("confirm-cash-payment: owner lookup failed", ownerError);
+      return errorResponse("INTERNAL_ERROR", "Failed to look up the account owner", 500);
+    }
+    ownerParticipant = ownerRow;
+  }
+
   // Combined personal-account members (2026-12-08) — same groupAnchorId/
   // allMembers shape as confirm-card-payment's own (see that file's own
-  // comment). call.cash_payment_participant_id is already the anchor
-  // itself (call-waiter's own fix), never a literal dependent's row.
+  // comment), now correctly keyed off the real owner (realOwnerId), not
+  // necessarily call.cash_payment_participant_id.
   const { data: groupMembers, error: groupMembersError } = await admin
     .from("session_participants")
     .select("id, user_id, sub_account_number, bar_ticket_number, review_verification_code")
     .eq("session_id", call.session_id)
-    .eq("billed_to_participant_id", anchorParticipant.id);
+    .eq("billed_to_participant_id", realOwnerId);
   if (groupMembersError) {
     console.error("confirm-cash-payment: group members lookup failed", groupMembersError);
     return errorResponse("INTERNAL_ERROR", "Failed to look up the combined account's members", 500);
   }
-  const allMembers: GroupMember[] = [anchorParticipant, ...(groupMembers ?? [])];
+  const allMembers: GroupMember[] = [ownerParticipant, ...(groupMembers ?? [])];
   const allMemberIds = allMembers.map((m) => m.id);
-  const splitMode: "even" | "full" = anchorParticipant.account_split_mode === "full" ? "full" : "even";
+  const splitMode: "even" | "full" = ownerParticipant.account_split_mode === "full" ? "full" : "even";
+
+  // Who this call actually settles (2026-12-20 fix for the bug above) —
+  // 'full' still settles the WHOLE group in one go (callAnchorParticipant
+  // is always the owner there, call-waiter's 'full' branch is unchanged).
+  // 'even' now settles ONLY callAnchorParticipant — the individual who
+  // actually filed this specific cash-payment request — never a fellow
+  // group member who hasn't filed (and had a waiter confirm) their own.
+  const settleTargetMembers: GroupMember[] = splitMode === "full" ? allMembers : [callAnchorParticipant];
+  const settleTargetIds = settleTargetMembers.map((m) => m.id);
 
   // "Split this item with table-mates" Phase 2 (2026-12-08) — same new
   // guards as confirm-card-payment's own (see that file's own comment for
@@ -306,12 +477,15 @@ Deno.serve(async (req) => {
   // above already blocks re-confirming THIS SAME call, but nothing stopped
   // a diner from filing a brand-new cash-payment call after already being
   // settled (e.g. by card) and a waiter confirming that one too. Widened
-  // (2026-12-08) to the whole combined group, same reasoning as
-  // confirm-card-payment's own identical check.
+  // (2026-12-08) to the whole combined group under 'full' mode, same
+  // reasoning as confirm-card-payment's own identical check. Rescoped
+  // (2026-12-20) to settleTargetIds under 'even' mode, so one group
+  // member's own real, independent payment never blocks a fellow member's
+  // own later, separate one.
   const { data: existingPaidShares, error: existingPaidError } = await admin
     .from("payment_participant_shares")
     .select("id")
-    .in("participant_id", allMemberIds)
+    .in("participant_id", settleTargetIds)
     .eq("status", "paid")
     .limit(1);
   if (existingPaidError) {
@@ -357,15 +531,17 @@ Deno.serve(async (req) => {
 
   // Real per-member tip (2026-12-15) — same shape as confirm-card-payment's
   // own preTipAmountByParticipantId/tipByParticipantId (see that file's own
-  // comment for the full reasoning). anchorParticipant stands in for that
+  // comment for the full reasoning). ownerParticipant stands in for that
   // function's "caller": the one whose own percent-based tip is the only
   // one that counts under 'full' mode, and who alone covers a flat CUSTOM
-  // amount under 'full' mode.
+  // amount under 'full' mode. (In 'full' mode callAnchorParticipant and
+  // ownerParticipant are always the same row — call-waiter's 'full' branch
+  // is unchanged — so this is only ever a real distinction under 'even'.)
   const preTipAmountByParticipantId = new Map<string, number>();
   for (const member of allMembers) {
-    const isAnchor = member.id === anchorParticipant.id;
+    const isOwner = member.id === ownerParticipant.id;
     const memberLocked = componentsByParticipantId.get(member.id)?.locked ?? 0;
-    const preTip = splitMode === "full" ? (isAnchor ? combinedSubtotal : (componentsByParticipantId.get(member.id)?.poolable ?? 0) + memberLocked) : perSharePoolable + memberLocked;
+    const preTip = splitMode === "full" ? (isOwner ? combinedSubtotal : (componentsByParticipantId.get(member.id)?.poolable ?? 0) + memberLocked) : perSharePoolable + memberLocked;
     preTipAmountByParticipantId.set(member.id, preTip);
   }
   const tipPercent = typeof call.cash_tip_percent === "number" ? call.cash_tip_percent : null;
@@ -373,12 +549,12 @@ Deno.serve(async (req) => {
   const tipByParticipantId = new Map<string, number>();
   if (tipPercent !== null) {
     for (const member of allMembers) {
-      const owesTip = splitMode !== "full" || member.id === anchorParticipant.id;
+      const owesTip = splitMode !== "full" || member.id === ownerParticipant.id;
       tipByParticipantId.set(member.id, owesTip ? roundTipAmount(preTipAmountByParticipantId.get(member.id)! * (tipPercent / 100)) : 0);
     }
   } else if (flatTipAmount > 0) {
     if (splitMode === "full") {
-      for (const member of allMembers) tipByParticipantId.set(member.id, member.id === anchorParticipant.id ? flatTipAmount : 0);
+      for (const member of allMembers) tipByParticipantId.set(member.id, member.id === ownerParticipant.id ? flatTipAmount : 0);
     } else {
       const perShareTip = flatTipAmount / allMembers.length;
       for (const member of allMembers) tipByParticipantId.set(member.id, perShareTip);
@@ -387,6 +563,12 @@ Deno.serve(async (req) => {
     for (const member of allMembers) tipByParticipantId.set(member.id, 0);
   }
   const totalTipAmount = Array.from(tipByParticipantId.values()).reduce((sum, t) => sum + t, 0);
+  // The REAL amount this specific call settles (2026-12-20 fix for the bug
+  // above) — the whole group's combined total under 'full' mode (unchanged:
+  // callAnchorParticipant is always the owner there), or just
+  // callAnchorParticipant's own slice under 'even' mode.
+  const settleAmountDue = splitMode === "full" ? combinedSubtotal : (preTipAmountByParticipantId.get(callAnchorParticipant.id) ?? 0);
+  const settleTipAmount = splitMode === "full" ? totalTipAmount : (tipByParticipantId.get(callAnchorParticipant.id) ?? 0);
 
   // Cash verification procedure, phase 1 (2026-12-19) — see this function's
   // own header comment. Re-validated here, AFTER the real amounts are known
@@ -412,11 +594,15 @@ Deno.serve(async (req) => {
     return errorResponse("DECLARATION_EXPIRED", "This verification has expired — please verify identity again", 409);
   }
   // Small epsilon for float safety — never exact equality on money math.
+  // Validated against settleAmountDue/settleTipAmount (2026-12-20), not the
+  // whole group's combinedSubtotal/totalTipAmount — under 'even' mode this
+  // call only ever settles callAnchorParticipant's own slice, so the cash
+  // physically counted for it must match just that slice, not the group.
   const AMOUNT_EPSILON = 0.005;
-  if (Math.abs(billCoinsAmount + billBillsAmount - combinedSubtotal) > AMOUNT_EPSILON) {
+  if (Math.abs(billCoinsAmount + billBillsAmount - settleAmountDue) > AMOUNT_EPSILON) {
     return errorResponse("DECLARATION_AMOUNT_MISMATCH", "Coins + notes for the bill do not add up to the real amount due", 409);
   }
-  if (Math.abs(tipCoinsAmount + tipBillsAmount - totalTipAmount) > AMOUNT_EPSILON) {
+  if (Math.abs(tipCoinsAmount + tipBillsAmount - settleTipAmount) > AMOUNT_EPSILON) {
     return errorResponse("DECLARATION_AMOUNT_MISMATCH", "Coins + notes for the tip do not add up to the real tip amount", 409);
   }
 
@@ -432,8 +618,10 @@ Deno.serve(async (req) => {
       // the tip, since both ride the exact same cash handoff here (unlike
       // confirm-card-payment, there is no tipGivenInCash split to carve
       // out: this whole function only ever runs because everything is
-      // being paid in cash).
-      total_amount: combinedSubtotal + totalTipAmount,
+      // being paid in cash). settleAmountDue/settleTipAmount (2026-12-20) —
+      // the whole group's combined total under 'full' mode (unchanged), or
+      // just callAnchorParticipant's own slice under 'even' mode.
+      total_amount: settleAmountDue + settleTipAmount,
       service_fee: 0,
       status: "completed",
       payment_method: "cash",
@@ -466,13 +654,14 @@ Deno.serve(async (req) => {
     console.error("confirm-cash-payment: declaration finalize failed", declarationFinalizeError);
   }
 
-  // One share per group member (just the anchor in the common solo case).
-  // tip_amount is now the real per-member figure computed above (2026-12-15
-  // fix) — amount_due/amount_paid stay food-only unconditionally, same
-  // "never derived from another column" rule confirm-card-payment's own
-  // shareRows already follows (see that file's own comment).
-  const shareRows = allMembers.map((member) => {
-    const isAnchor = member.id === anchorParticipant.id;
+  // One share row per settleTargetMembers — just callAnchorParticipant in
+  // both the common solo case AND, since 2026-12-20, every 'even'-mode
+  // case (see settleTargetMembers' own comment above). tip_amount is the
+  // real per-member figure computed above (2026-12-15 fix) — amount_due/
+  // amount_paid stay food-only unconditionally, same "never derived from
+  // another column" rule confirm-card-payment's own shareRows follows.
+  const shareRows = settleTargetMembers.map((member) => {
+    const isAnchor = member.id === ownerParticipant.id;
     const memberLocked = componentsByParticipantId.get(member.id)?.locked ?? 0;
     const memberTip = tipByParticipantId.get(member.id) ?? 0;
     if (splitMode === "full") {
@@ -522,8 +711,10 @@ Deno.serve(async (req) => {
   // signal confirm-card-payment's own identical update uses (real
   // infinite-loop bug found live 2026-11-09, see that function's own
   // comment for the full story). Widened (2026-12-08) to the whole
-  // combined group.
-  const { error: leftError } = await admin.from("session_participants").update({ left_at: nowIso }).in("id", allMemberIds);
+  // combined group under 'full' mode. Scoped to settleTargetIds, not
+  // allMemberIds (2026-12-20) — under 'even' mode a fellow group member
+  // who hasn't paid their own share yet is NOT done with their visit.
+  const { error: leftError } = await admin.from("session_participants").update({ left_at: nowIso }).in("id", settleTargetIds);
   if (leftError) {
     console.error("confirm-cash-payment: failed to mark participants left_at", leftError);
   }
@@ -542,15 +733,18 @@ Deno.serve(async (req) => {
   // WHEN SOMEONE ACTUALLY TRIES TO CONFIRM IT. A stale sibling cash_payment
   // call that nobody ever clicks on (e.g. a pre-existing duplicate filed
   // before call-waiter's own duplicate guard existed) stayed open forever
-  // even after this very payment settled the whole account. Proactively
-  // resolve every OTHER still-open cash_payment call for this same account
-  // right now, since there is genuinely nothing left to collect on any of
-  // them either.
+  // even after this very payment settled the account. Proactively resolve
+  // every OTHER still-open cash_payment call anchored to the exact same
+  // individual (callAnchorParticipant.id, not the group owner — 2026-12-20:
+  // a fellow group member's own separate, still-open cash call must stay
+  // open, since nothing settled their own share here), since there is
+  // genuinely nothing left to collect on any of callAnchorParticipant's own
+  // duplicate calls either.
   const { error: siblingResolveError } = await admin
     .from("waiter_calls")
     .update({ status: "resolved", resolved_at: nowIso, resolved_by: callerStaffRow.id })
     .eq("call_type", "cash_payment")
-    .eq("cash_payment_participant_id", anchorParticipant.id)
+    .eq("cash_payment_participant_id", callAnchorParticipant.id)
     .neq("id", waiterCallId)
     .neq("status", "resolved");
   if (siblingResolveError) {
@@ -566,23 +760,28 @@ Deno.serve(async (req) => {
   // which individual diners have paid, governed exclusively by
   // bar_close_if_inactive. "Settled" mirrors useAccounts.ts's own
   // bottom-up rule: a real paid share, OR genuinely nothing ordered.
+  // Excludes settleTargetIds, not the whole allMemberIds group (2026-12-20)
+  // — under 'even' mode, a fellow group member who hasn't independently
+  // paid their own share yet must still be found and correctly block the
+  // close below.
   if (!isBarSession) {
     const { data: otherParticipants } = await admin
       .from("session_participants")
       .select("id")
       .eq("session_id", call.session_id)
-      .not("id", "in", `(${allMemberIds.join(",")})`);
+      .not("id", "in", `(${settleTargetIds.join(",")})`);
     let everyoneElseSettled = true;
     for (const other of otherParticipants ?? []) {
-      // 2026-12-08: swapped for the item-share-aware canonical function —
+      // 2026-12-08: swapped for the item-share-aware canonical function;
+      // 2026-12-23: swapped again for the billing-group-aware wrapper —
       // same fix as confirm-card-payment's own identical loop (see that
-      // file's own comment).
-      const theirSubtotal = await computeParticipantAmountDue(admin, other.id);
+      // file's own computeRealPayableAmount comment for the full story).
+      const theirSubtotal = await computeRealPayableAmount(admin, call.session_id, other.id);
       if (theirSubtotal === null) {
         everyoneElseSettled = false;
         break;
       }
-      if (theirSubtotal === 0) continue;
+      if (theirSubtotal <= 0.005) continue;
       const { data: theirPaidShare } = await admin
         .from("payment_participant_shares")
         .select("id, payments!inner(session_id)")
@@ -602,17 +801,20 @@ Deno.serve(async (req) => {
         console.error("confirm-cash-payment: failed to close the fully-settled session", closeError);
       } else {
         await admin.from("tables").update({ status: "awaiting_cleaning" }).eq("id", callSession.table_id);
+        await createCashTipSweepCallIfNeeded(admin, call.session_id, callSession.table_id, "confirm-cash-payment");
       }
     }
   }
 
   // Same diner-facing "paid and closed" notification as confirm-card-
-  // payment's own, sent to every settled group member (2026-12-08) — a
-  // friend cash-covered under 'full' mode needs the same signal or they'd
-  // hit the "open visit" reminder loop the left_at fix above exists to
-  // prevent (same reasoning as confirm-card-payment's own identical loop).
+  // payment's own, sent to every settleTargetMembers row — the whole group
+  // under 'full' mode (2026-12-08: a friend cash-covered needs the same
+  // signal or they'd hit the "open visit" reminder loop the left_at fix
+  // above exists to prevent), just callAnchorParticipant under 'even' mode
+  // (2026-12-20) — a fellow group member who hasn't paid yet shouldn't be
+  // told they have.
   const { data: restaurant } = await admin.from("restaurants").select("name").eq("id", restaurantId).maybeSingle();
-  for (const member of allMembers) {
+  for (const member of settleTargetMembers) {
     if (!member.user_id) continue;
     const { data: profile } = await admin.from("user_profiles").select("display_name").eq("user_id", member.user_id).maybeSingle();
     const firstName = (profile?.display_name ?? "").trim().split(/\s+/)[0] || "אורח";
@@ -636,5 +838,9 @@ Deno.serve(async (req) => {
     }
   }
 
-  return jsonResponse({ receipt_number: receiptNumber, amount: combinedSubtotal + totalTipAmount, general_amount: combinedSubtotal, tip_amount: totalTipAmount }, 200);
+  // settleAmountDue/settleTipAmount (2026-12-20) — the real amount this
+  // call actually settled (the whole group under 'full' mode, unchanged;
+  // just callAnchorParticipant's own slice under 'even' mode), not
+  // necessarily the whole group's combinedSubtotal/totalTipAmount.
+  return jsonResponse({ receipt_number: receiptNumber, amount: settleAmountDue + settleTipAmount, general_amount: settleAmountDue, tip_amount: settleTipAmount }, 200);
 });

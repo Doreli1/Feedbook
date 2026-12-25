@@ -91,6 +91,24 @@ export function OrderingScreen() {
   const isBarTable = useTableSessionStore((s) => s.tableType === 'bar');
   const hasHydrated = useTableSessionStore((s) => s.hasHydrated);
   const clearTableSession = useTableSessionStore((s) => s.clearTableSession);
+  // Real bug found live (2026-12-21, account #301/#280117, Dor paying in
+  // full for Uri): when the two of them were the only ones left at the
+  // table, Dor's own "full" payment also made confirm-card-payment close
+  // the whole table_sessions row in that same call (everyoneElseSettled) —
+  // the realtime UPDATE that triggers raced BillSummaryModal's own local
+  // "payment done" modal below, each with its own separate
+  // clearTableSession+router.replace('/profile'), and Dor ended up stuck
+  // back on this screen instead of cleanly on /profile. Mirrors
+  // suppressGlobalPaidNotice's own established fix for the exact same
+  // problem in GlobalBillingLinkListener — see tableSessionStore's own
+  // comment on the flag. Read via a ref (not the hook value directly)
+  // since the session-closed-guard effect below is keyed on
+  // [sessionId, participantId], which don't change when this flag flips.
+  const suppressGlobalPaidNotice = useTableSessionStore((s) => s.suppressGlobalPaidNotice);
+  const suppressGlobalPaidNoticeRef = useRef(suppressGlobalPaidNotice);
+  useEffect(() => {
+    suppressGlobalPaidNoticeRef.current = suppressGlobalPaidNotice;
+  }, [suppressGlobalPaidNotice]);
   const cartItemCount = useCartStore((s) => s.items.length);
   const { kitchenOpen, barActive, restaurantActive } = useOrderingAvailability(restaurantId, isBarTable);
   const [sessionClosedModalOpen, setSessionClosedModalOpen] = useState(false);
@@ -150,7 +168,7 @@ export function OrderingScreen() {
         );
         totalCost += (Number(row.unit_price) + modifierTotal) * row.quantity;
       }
-      if (!cancelled && totalCost === 0) {
+      if (!cancelled && totalCost === 0 && !suppressGlobalPaidNoticeRef.current) {
         setSessionClosedModalOpen(true);
       }
     }

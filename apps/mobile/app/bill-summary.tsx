@@ -1170,6 +1170,41 @@ export function BillSummaryModal({
   // in favor of the free-amount input — see the JSX below).
   const tipPercentOptions = [0, 5, 10, 15, 20, 25];
 
+  // Real bug found live (2026-12-21, explicit user report): switching the
+  // tip-delivery toggle from "בתשלום" to "במזומן" while scrolled all the way
+  // down (pay button visible) made the screen appear to "jump" back up to
+  // the tip card — with NO scroll call anywhere in this file to explain it.
+  // Root cause is plain ScrollView reflow, not any explicit scroll: the cash
+  // note just below (billSummaryTipDeliveryCashNote) only renders once
+  // tipGivenInCash is true, adding real height ABOVE wherever the viewport
+  // currently sits. React Native never auto-adjusts an existing scroll
+  // offset when content above it grows or shrinks — the offset (in content
+  // pixels) stays exactly what it was, so content that used to start at
+  // that exact pixel keeps starting there, but everything below the newly
+  // inserted block has physically shifted down by its height. For someone
+  // already scrolled to the very bottom, that shift pushes the pay button
+  // out of the viewport's fixed window and pulls part of the tip card back
+  // into it — reads exactly like an unwanted jump upward, even though the
+  // scroll offset itself never changed. The reverse direction (note
+  // disappearing) doesn't have this problem: removing height above an
+  // already-visible button just leaves it visible, nothing needs to shift
+  // back into view. scrollYRef mirrors the ScrollView's own live offset
+  // (there's no public getter on this library's ref, so this is the
+  // straightforward way to know it); the note's own onLayout below measures
+  // its real rendered height the moment it mounts and nudges the scroll
+  // position down by exactly that much, instantly (animated: false) so
+  // nothing is visibly seen to move — canceling the reflow out rather than
+  // guessing a fixed offset. Guarded to fire once per appearance (not on
+  // every relayout, e.g. the note's own text rewrapping if tipAmount
+  // changes) — hasNudgedForCashNoteRef resets the moment tipGivenInCash
+  // goes back to false, ready for the next time it's chosen again.
+  const scrollViewRef = useRef<KeyboardAwareScrollView>(null);
+  const scrollYRef = useRef(0);
+  const hasNudgedForCashNoteRef = useRef(false);
+  useEffect(() => {
+    if (!tipGivenInCash) hasNudgedForCashNoteRef.current = false;
+  }, [tipGivenInCash]);
+
   return (
     <Modal visible transparent statusBarTranslucent navigationBarTranslucent animationType="slide" onRequestClose={dismiss}>
     <View className="flex-1" style={{ backgroundColor: colors.background }}>
@@ -1217,12 +1252,17 @@ export function BillSummaryModal({
           way email-auth.tsx's submit button already does, rather than
           risking the two fighting over how much room the keyboard leaves. */}
       <KeyboardAwareScrollView
+        ref={scrollViewRef}
         style={{ flex: 1 }}
         contentContainerStyle={{ padding: 16, paddingBottom: 24 + insets.bottom }}
         keyboardShouldPersistTaps="handled"
         enableOnAndroid
         extraScrollHeight={80}
         keyboardOpeningTime={0}
+        onScroll={(e) => {
+          scrollYRef.current = e.nativeEvent.contentOffset.y;
+        }}
+        scrollEventThrottle={16}
       >
         {/* No longer fixed above this scroll area (2026-11-10, explicit
             request — both the account-info strip and the avatar carousel
@@ -1559,17 +1599,29 @@ export function BillSummaryModal({
               </Text>
             </View>
           )}
+          {/* `total` (includes a cash-declared tip), not `chargeNow`
+              (2026-12-21, explicit user request/correction — this row used
+              to show chargeNow, so a diner who chose to hand the tip over
+              in cash saw a "מחיר" line that silently left it out entirely).
+              This breakdown line is now always the diner's real full amount
+              — food plus tip, regardless of how the tip gets paid; only the
+              bottom "בצעו תשלום" button itself (chargeNow, unchanged) still
+              excludes a cash-declared tip from the actual card charge, now
+              flagged there directly via its own "ללא טיפ" sticker. */}
           <View className="items-center justify-between py-3.5" style={{ flexDirection: rowDirection }}>
             <Text className="text-lg font-bold" style={{ color: colors.ink }}>
               {t('billSummaryTotalLabel')}
             </Text>
             <Text className="text-lg font-bold" style={{ color: colors.success }}>
-              ₪{formatPrice(chargeNow)}
+              ₪{formatPrice(total)}
             </Text>
           </View>
-          {/* Real feature (2026-12-02) — the total above already excludes a
-              cash-declared tip (chargeNow), so this spells out why it's
-              lower than the tip line right above it. */}
+          {/* Real feature (2026-12-02), reworded 2026-12-21 (see the row
+              above's own comment) — the breakdown's "מחיר" row above now
+              already includes a cash-declared tip, so this no longer
+              explains an exclusion THERE; it explains the real remaining
+              gap instead, between that full figure and what the card charge
+              below actually collects right now. */}
           {chargeNow !== total && (
             // myTipShare, not tipAmount (2026-12-03) — the actual gap between
             // this diner's own total above and chargeNow is their own tip
@@ -1798,7 +1850,16 @@ export function BillSummaryModal({
                 </Pressable>
               </View>
               {tipGivenInCash && (
-                <View className="mt-2.5 items-start" style={{ flexDirection: rowDirection, gap: 5 }}>
+                <View
+                  className="mt-2.5 items-start"
+                  style={{ flexDirection: rowDirection, gap: 5 }}
+                  onLayout={(e) => {
+                    if (hasNudgedForCashNoteRef.current) return;
+                    hasNudgedForCashNoteRef.current = true;
+                    const height = e.nativeEvent.layout.height;
+                    scrollViewRef.current?.scrollToPosition(0, scrollYRef.current + height, false);
+                  }}
+                >
                   <Ionicons name="alert-circle" size={16} color="#38BDF8" style={{ marginTop: 1 }} />
                   <Text className="flex-1 text-xs leading-4" style={{ color: colors.textMuted, textAlign: physicalReadingStart(isRTL) }}>
                     {t('billSummaryTipDeliveryCashNote').replace('{amount}', formatPrice(tipAmount))}
@@ -2036,6 +2097,26 @@ export function BillSummaryModal({
                 : t('billSummaryTipRequiredHint')}
             </Text>
           )}
+          {/* Reverted the 3-slot flex-row redesign (2026-12-21, explicit
+              user report): flex:1-centering "בצעו תשלום" only within the
+              space left over after the (now variable-width) side slots
+              visibly shifted the label off the button's own true center —
+              worse than the overlap it was meant to fix. Back to the
+              original scheme: the label is plain-centered across the WHOLE
+              button (items-center/justify-center below), and the price
+              badge + people glyph are each independently position:absolute
+              on top of it (left:12 / right:12, physical sides regardless of
+              RTL/LTR). The "ללא טיפ" sticker (2026-12-21, explicit user
+              request, second correction) is no longer a same-row neighbor of
+              the price pill at all — a neighbor only ever re-opens the same
+              overlap/centering problem once it's wide enough. Anchored
+              instead as a small corner badge hanging off the price pill's
+              own bottom-right corner (bottom:-8, right:-6 relative to the
+              pill's own box — the wrapping View below has no other
+              in-flow child, so its box exactly matches the pill's, and
+              nothing here clips an absolutely-positioned child that extends
+              past it), so it adds zero width to anything and can never
+              shift the centered label again. */}
           <Pressable
             onPress={() => void handlePayButtonPress()}
             disabled={!hasChosenTip || closing || cashCalling || paymentBlocked}
@@ -2051,18 +2132,41 @@ export function BillSummaryModal({
                 chargeNow, not total — the amount this exact button press
                 actually charges right now (already excludes a cash-declared
                 tip when relevant, see chargeNow's own comment above). */}
-            <View
-              className="items-center justify-center rounded-full bg-white px-3"
-              style={{ position: 'absolute', left: 12, top: '50%', height: 24, marginTop: -12 }}
-            >
-              <View className="items-center" style={{ flexDirection: rowDirection, gap: 4 }}>
-                <Text className="text-base font-bold" style={{ color: colors.royalBlue }}>
-                  {formatPrice(chargeNow)}
-                </Text>
-                <Text className="text-base font-bold" style={{ color: colors.royalBlue }}>
-                  ₪
-                </Text>
+            <View style={{ position: 'absolute', left: 12, top: '50%', height: 24, marginTop: -12 }}>
+              <View className="items-center justify-center rounded-full bg-white px-3" style={{ height: 24 }}>
+                <View className="items-center" style={{ flexDirection: rowDirection, gap: 4 }}>
+                  <Text className="text-base font-bold" style={{ color: colors.royalBlue }}>
+                    {formatPrice(chargeNow)}
+                  </Text>
+                  <Text className="text-base font-bold" style={{ color: colors.royalBlue }}>
+                    ₪
+                  </Text>
+                </View>
               </View>
+              {/* Corner badge (2026-12-21) — same small green-sticker/
+                  white-text recipe as MenuBrowser.tsx's own discount-saved
+                  badge (colors.discountGreenDark), reused here rather than
+                  invented fresh. Only while the card charge genuinely
+                  excludes a cash-declared tip (same condition as the
+                  breakdown's own explanatory note above it).
+                  Resized three times (2026-12-21): 9px (too big, covered
+                  the "301" price text) → 7px (explicit user report: too
+                  small/illegible) → 8px → 9px again, a touch smaller than
+                  the very first try (px-1, not px-1.5) with the offset below
+                  growing to match each time, so a slightly bigger badge
+                  still only has its innermost sliver touching the pill's
+                  corner rather than sitting back on top of the digits.
+                  `bottom` nudged up afterward (2026-12-21, explicit user
+                  request) — `right` untouched, this only lifts the badge a
+                  bit closer to the pill's own vertical center. */}
+              {chargeNow !== total && (
+                <View
+                  className="items-center justify-center rounded px-1"
+                  style={{ position: 'absolute', bottom: -9, right: -13, paddingVertical: 1, backgroundColor: colors.discountGreenDark }}
+                >
+                  <Text className="text-[9px] font-bold leading-tight text-white">{t('billSummaryNoTipChargeBadge')}</Text>
+                </View>
+              )}
             </View>
             {hasGroup && (
               <View style={{ position: 'absolute', right: 12, top: '50%', height: 24, marginTop: -12, justifyContent: 'center' }}>
@@ -2113,8 +2217,13 @@ export function BillSummaryModal({
                 own real payment-completed notification (see
                 confirm-card-payment/index.ts's own comment). */}
             <Text className="mb-5 text-center text-sm leading-5 text-[#6E6A61]">{t('billSummaryPaymentDoneMessage')}</Text>
+            {/* Dedicated "אישור" label (2026-12-21, explicit user request),
+                not the shared `gotIt` ("הבנתי") every other modal in this app
+                uses — this is the one real payment-confirmation moment on
+                this screen, singled out on purpose; every other dismiss
+                button here is untouched. */}
             <Pressable onPress={handleCloseDone} className="w-full items-center rounded-lg py-3" style={{ backgroundColor: colors.royalBlue }}>
-              <Text className="font-semibold text-white">{t('gotIt')}</Text>
+              <Text className="font-semibold text-white">{t('billSummaryPaymentDoneConfirmButton')}</Text>
             </Pressable>
           </View>
         </View>

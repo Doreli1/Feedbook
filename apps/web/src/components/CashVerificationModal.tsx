@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { supabase } from '../lib/supabase';
 import { extractEdgeFunctionErrorCode } from '../lib/edgeFunctionError';
 import { useI18n } from '../lib/i18n';
@@ -20,10 +20,21 @@ interface Props {
     tipCoinsAmount: number,
     tipBillsAmount: number,
   ) => Promise<{ success: true } | { success: false; code: string }>;
+  // Table-wide cash-tip sweep (2026-12-20) — see this component's own
+  // isSweep branch below. A completely separate confirm path from
+  // onConfirm above: a sweep call has no bill component and takes only
+  // ONE consolidated coins/notes pair, never the bill+tip pair onConfirm
+  // takes.
+  onConfirmCashTipSweep: (id: string, declarationId: string, coinsAmount: number, billsAmount: number) => Promise<{ success: true } | { success: false; code: string }>;
+  // Per-account identity-verification reuse (2026-12-24, explicit user
+  // request) — called once, right on open, before this modal ever shows the
+  // email step. See check-cash-account-verification/index.ts's own header
+  // comment for the full story.
+  onCheckAccountVerification: (id: string, restaurantId: string) => Promise<{ alreadyVerified: boolean; declarationId?: string; staffFullName?: string }>;
   onClose: () => void;
 }
 
-type Step = 'email' | 'code' | 'breakdown';
+type Step = 'checking' | 'email' | 'code' | 'breakdown';
 
 const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 const AMOUNT_EPSILON = 0.005;
@@ -44,6 +55,7 @@ function mapErrorCode(code: string): TranslationKey {
     case 'NOT_FOUND':
     case 'NOT_A_PENDING_CASH_PAYMENT_CALL':
     case 'NOT_A_CASH_PAYMENT_CALL':
+    case 'NOT_A_CASH_TIP_SWEEP_CALL':
     case 'ALREADY_RESOLVED':
     case 'ALREADY_PAID':
       return 'cashVerificationNotPendingCallError';
@@ -74,9 +86,18 @@ function parseAmountInput(raw: string): number {
 // tied to whoever is logged into the browser), then collects a coins/notes
 // breakdown for both the bill and the tip, validated against the real
 // server-computed amounts, before confirm-cash-payment ever runs.
-export function CashVerificationModal({ call, restaurantId, restaurantName, restaurantAddress, onConfirm, onClose }: Props) {
+export function CashVerificationModal({
+  call,
+  restaurantId,
+  restaurantName,
+  restaurantAddress,
+  onConfirm,
+  onConfirmCashTipSweep,
+  onCheckAccountVerification,
+  onClose,
+}: Props) {
   const { t } = useI18n();
-  const [step, setStep] = useState<Step>('email');
+  const [step, setStep] = useState<Step>('checking');
   const [email, setEmail] = useState('');
   const [code, setCode] = useState('');
   const [sending, setSending] = useState(false);
@@ -85,12 +106,47 @@ export function CashVerificationModal({ call, restaurantId, restaurantName, rest
   const [errorKey, setErrorKey] = useState<TranslationKey | null>(null);
   const [declarationId, setDeclarationId] = useState<string | null>(null);
   const [staffFullName, setStaffFullName] = useState<string | null>(null);
+  // True once the breakdown step was reached via the account-wide reuse
+  // (2026-12-24) rather than a fresh email/code pair this modal instance
+  // itself just ran — drives the "זוהה אימות קיים" note below.
+  const [reusedVerification, setReusedVerification] = useState(false);
+
+  useEffect(() => {
+    let cancelled = false;
+    setStep('checking');
+    void onCheckAccountVerification(call.id, restaurantId).then((result) => {
+      if (cancelled) return;
+      if (result.alreadyVerified && result.declarationId) {
+        setDeclarationId(result.declarationId);
+        setStaffFullName(result.staffFullName ?? null);
+        setReusedVerification(true);
+        setStep('breakdown');
+      } else {
+        setStep('email');
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [call.id, restaurantId, onCheckAccountVerification]);
 
   const [billCoinsInput, setBillCoinsInput] = useState('');
   const [billBillsInput, setBillBillsInput] = useState('');
   const [tipCoinsInput, setTipCoinsInput] = useState('');
   const [tipBillsInput, setTipBillsInput] = useState('');
+  // Table-wide cash-tip sweep (2026-12-20) — its own single coins/notes
+  // pair, never the bill+tip pair above (see isSweep's own comment below).
+  const [sweepCoinsInput, setSweepCoinsInput] = useState('');
+  const [sweepBillsInput, setSweepBillsInput] = useState('');
 
+  // A 'cash_tip_sweep' call has no real "bill" component at all — see
+  // get-waiter-call-amounts/index.ts's own comment: generalAmount is
+  // always 0 for this call type, and the whole swept figure lives in
+  // tipAmount. Shows ONE consolidated amount section below instead of the
+  // existing bill+tip two-section layout (explicit user decision: the
+  // waiter declares one combined total for the whole sweep, never a
+  // per-diner breakdown).
+  const isSweep = call.callType === 'cash_tip_sweep';
   const billAmount = call.generalAmount ?? 0;
   const tipAmount = call.tipAmount ?? 0;
   const billCoins = parseAmountInput(billCoinsInput);
@@ -99,6 +155,10 @@ export function CashVerificationModal({ call, restaurantId, restaurantName, rest
   const tipBills = parseAmountInput(tipBillsInput);
   const billMismatch = Math.abs(billCoins + billBills - billAmount) > AMOUNT_EPSILON;
   const tipMismatch = Math.abs(tipCoins + tipBills - tipAmount) > AMOUNT_EPSILON;
+  const sweepAmount = call.tipAmount ?? 0;
+  const sweepCoins = parseAmountInput(sweepCoinsInput);
+  const sweepBills = parseAmountInput(sweepBillsInput);
+  const sweepMismatch = Math.abs(sweepCoins + sweepBills - sweepAmount) > AMOUNT_EPSILON;
 
   async function handleSendCode() {
     setErrorKey(null);
@@ -134,6 +194,7 @@ export function CashVerificationModal({ call, restaurantId, restaurantName, rest
       }
       setDeclarationId(data.declaration_id);
       setStaffFullName(data.staff_full_name);
+      setReusedVerification(false);
       setStep('breakdown');
     } finally {
       setVerifying(false);
@@ -141,11 +202,13 @@ export function CashVerificationModal({ call, restaurantId, restaurantName, rest
   }
 
   async function handleConfirm() {
-    if (!declarationId || billMismatch || tipMismatch) return;
+    if (!declarationId || (isSweep ? sweepMismatch : billMismatch || tipMismatch)) return;
     setErrorKey(null);
     setConfirming(true);
     try {
-      const result = await onConfirm(call.id, declarationId, billCoins, billBills, tipCoins, tipBills);
+      const result = isSweep
+        ? await onConfirmCashTipSweep(call.id, declarationId, sweepCoins, sweepBills)
+        : await onConfirm(call.id, declarationId, billCoins, billBills, tipCoins, tipBills);
       if (!result.success) {
         const key = mapErrorCode(result.code);
         setErrorKey(key);
@@ -156,6 +219,7 @@ export function CashVerificationModal({ call, restaurantId, restaurantName, rest
           setStep('email');
           setDeclarationId(null);
           setStaffFullName(null);
+          setReusedVerification(false);
           setCode('');
         }
         return;
@@ -190,6 +254,8 @@ export function CashVerificationModal({ call, restaurantId, restaurantName, rest
         </div>
 
         {errorKey && <div className="mb-4 rounded border-l-4 border-danger bg-danger-soft px-3 py-2 text-sm text-danger">{t(errorKey)}</div>}
+
+        {step === 'checking' && <p className="text-sm text-muted-foreground">{t('cashVerificationCheckingNote')}</p>}
 
         {step === 'email' && (
           <div className="space-y-3">
@@ -254,78 +320,118 @@ export function CashVerificationModal({ call, restaurantId, restaurantName, rest
               <span className="text-xs text-muted-foreground">{t('cashVerificationVerifiedStaffLabel')}: </span>
               <span className="text-sm font-semibold text-ink">{staffFullName}</span>
             </div>
+            {reusedVerification && <p className="text-xs text-muted-foreground">{t('cashVerificationReusedNote')}</p>}
 
-            <div className="space-y-2">
-              <div className="flex items-center justify-between">
-                <span className="text-sm text-ink">{t('cashVerificationBillAmountLabel')}</span>
-                <span className="rounded bg-surface-2 px-2 py-1 text-sm tabular-nums text-muted-foreground">₪{formatPrice(billAmount)}</span>
+            {isSweep ? (
+              <div className="space-y-2">
+                <div className="flex items-center justify-between">
+                  <span className="text-sm text-ink">{t('cashVerificationSweepAmountLabel')}</span>
+                  <span className="rounded bg-surface-2 px-2 py-1 text-sm tabular-nums text-muted-foreground">₪{formatPrice(sweepAmount)}</span>
+                </div>
+                <div className="grid grid-cols-2 gap-2">
+                  <label className="flex flex-col gap-1">
+                    <span className="text-xs text-muted-foreground">{t('cashVerificationCoinsLabel')}</span>
+                    <input
+                      type="number"
+                      min={0}
+                      step="0.1"
+                      value={sweepCoinsInput}
+                      onChange={(e) => setSweepCoinsInput(e.target.value)}
+                      className="rounded border border-border px-3 py-2 text-sm tabular-nums text-ink"
+                    />
+                  </label>
+                  <label className="flex flex-col gap-1">
+                    <span className="text-xs text-muted-foreground">{t('cashVerificationBillsLabel')}</span>
+                    <input
+                      type="number"
+                      min={0}
+                      step="0.1"
+                      value={sweepBillsInput}
+                      onChange={(e) => setSweepBillsInput(e.target.value)}
+                      className="rounded border border-border px-3 py-2 text-sm tabular-nums text-ink"
+                    />
+                  </label>
+                </div>
               </div>
-              <div className="grid grid-cols-2 gap-2">
-                <label className="flex flex-col gap-1">
-                  <span className="text-xs text-muted-foreground">{t('cashVerificationCoinsLabel')}</span>
-                  <input
-                    type="number"
-                    min={0}
-                    step="0.1"
-                    value={billCoinsInput}
-                    onChange={(e) => setBillCoinsInput(e.target.value)}
-                    className="rounded border border-border px-3 py-2 text-sm tabular-nums text-ink"
-                  />
-                </label>
-                <label className="flex flex-col gap-1">
-                  <span className="text-xs text-muted-foreground">{t('cashVerificationBillsLabel')}</span>
-                  <input
-                    type="number"
-                    min={0}
-                    step="0.1"
-                    value={billBillsInput}
-                    onChange={(e) => setBillBillsInput(e.target.value)}
-                    className="rounded border border-border px-3 py-2 text-sm tabular-nums text-ink"
-                  />
-                </label>
-              </div>
-            </div>
+            ) : (
+              <>
+                <div className="space-y-2">
+                  <div className="flex items-center justify-between">
+                    <span className="text-sm text-ink">{t('cashVerificationBillAmountLabel')}</span>
+                    <span className="rounded bg-surface-2 px-2 py-1 text-sm tabular-nums text-muted-foreground">₪{formatPrice(billAmount)}</span>
+                  </div>
+                  <div className="grid grid-cols-2 gap-2">
+                    <label className="flex flex-col gap-1">
+                      <span className="text-xs text-muted-foreground">{t('cashVerificationCoinsLabel')}</span>
+                      <input
+                        type="number"
+                        min={0}
+                        step="0.1"
+                        value={billCoinsInput}
+                        onChange={(e) => setBillCoinsInput(e.target.value)}
+                        className="rounded border border-border px-3 py-2 text-sm tabular-nums text-ink"
+                      />
+                    </label>
+                    <label className="flex flex-col gap-1">
+                      <span className="text-xs text-muted-foreground">{t('cashVerificationBillsLabel')}</span>
+                      <input
+                        type="number"
+                        min={0}
+                        step="0.1"
+                        value={billBillsInput}
+                        onChange={(e) => setBillBillsInput(e.target.value)}
+                        className="rounded border border-border px-3 py-2 text-sm tabular-nums text-ink"
+                      />
+                    </label>
+                  </div>
+                </div>
 
-            <div className="space-y-2">
-              <div className="flex items-center justify-between">
-                <span className="text-sm text-ink">{t('cashVerificationTipAmountLabel')}</span>
-                <span className="rounded bg-surface-2 px-2 py-1 text-sm tabular-nums text-muted-foreground">₪{formatPrice(tipAmount)}</span>
-              </div>
-              <div className="grid grid-cols-2 gap-2">
-                <label className="flex flex-col gap-1">
-                  <span className="text-xs text-muted-foreground">{t('cashVerificationCoinsLabel')}</span>
-                  <input
-                    type="number"
-                    min={0}
-                    step="0.1"
-                    value={tipCoinsInput}
-                    onChange={(e) => setTipCoinsInput(e.target.value)}
-                    className="rounded border border-border px-3 py-2 text-sm tabular-nums text-ink"
-                  />
-                </label>
-                <label className="flex flex-col gap-1">
-                  <span className="text-xs text-muted-foreground">{t('cashVerificationBillsLabel')}</span>
-                  <input
-                    type="number"
-                    min={0}
-                    step="0.1"
-                    value={tipBillsInput}
-                    onChange={(e) => setTipBillsInput(e.target.value)}
-                    className="rounded border border-border px-3 py-2 text-sm tabular-nums text-ink"
-                  />
-                </label>
-              </div>
-            </div>
-
-            {(billMismatch || tipMismatch) && (billCoinsInput !== '' || billBillsInput !== '' || tipCoinsInput !== '' || tipBillsInput !== '') && (
-              <p className="text-xs text-danger">{t('cashVerificationMismatchError')}</p>
+                <div className="space-y-2">
+                  <div className="flex items-center justify-between">
+                    <span className="text-sm text-ink">{t('cashVerificationTipAmountLabel')}</span>
+                    <span className="rounded bg-surface-2 px-2 py-1 text-sm tabular-nums text-muted-foreground">₪{formatPrice(tipAmount)}</span>
+                  </div>
+                  <div className="grid grid-cols-2 gap-2">
+                    <label className="flex flex-col gap-1">
+                      <span className="text-xs text-muted-foreground">{t('cashVerificationCoinsLabel')}</span>
+                      <input
+                        type="number"
+                        min={0}
+                        step="0.1"
+                        value={tipCoinsInput}
+                        onChange={(e) => setTipCoinsInput(e.target.value)}
+                        className="rounded border border-border px-3 py-2 text-sm tabular-nums text-ink"
+                      />
+                    </label>
+                    <label className="flex flex-col gap-1">
+                      <span className="text-xs text-muted-foreground">{t('cashVerificationBillsLabel')}</span>
+                      <input
+                        type="number"
+                        min={0}
+                        step="0.1"
+                        value={tipBillsInput}
+                        onChange={(e) => setTipBillsInput(e.target.value)}
+                        className="rounded border border-border px-3 py-2 text-sm tabular-nums text-ink"
+                      />
+                    </label>
+                  </div>
+                </div>
+              </>
             )}
+
+            {isSweep
+              ? sweepMismatch &&
+                (sweepCoinsInput !== '' || sweepBillsInput !== '') && <p className="text-xs text-danger">{t('cashVerificationMismatchError')}</p>
+              : (billMismatch || tipMismatch) &&
+                (billCoinsInput !== '' || billBillsInput !== '' || tipCoinsInput !== '' || tipBillsInput !== '') && (
+                  <p className="text-xs text-danger">{t('cashVerificationMismatchError')}</p>
+                )}
 
             <div className="flex gap-2">
               <button
                 type="button"
                 onClick={() => void handleConfirm()}
-                disabled={confirming || billMismatch || tipMismatch}
+                disabled={confirming || (isSweep ? sweepMismatch : billMismatch || tipMismatch)}
                 className="flex-1 rounded bg-accent py-2 text-sm font-medium text-white hover:bg-accent-hover disabled:bg-border disabled:text-muted-foreground"
               >
                 {confirming ? t('cashVerificationConfirming') : t('cashVerificationConfirmAction')}

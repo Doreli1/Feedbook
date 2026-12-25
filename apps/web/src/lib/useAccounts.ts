@@ -393,6 +393,7 @@ export function useAccounts(restaurantId: string | undefined) {
       { data: allTableParticipants },
       { data: itemShareRequests },
       { data: cashDeclarations },
+      { data: cashTipSweepCalls },
     ] = await Promise.all([
       supabase
         .from('order_items')
@@ -526,6 +527,22 @@ export function useAccounts(restaurantId: string | undefined) {
         .eq('restaurant_id', restaurantId)
         .not('payment_id', 'is', null)
         .returns<{ payment_id: string | null }[]>(),
+      // Table-wide cash-tip sweep (2026-12-20) — see
+      // AccountParticipant.cashVerified's own comment below. A swept
+      // payment's cash tip only counts as verified once the sweep call
+      // that claims it is actually RESOLVED by a waiter, not merely
+      // created — mirrors cash_payment_declarations.payment_id only ever
+      // being set at finalize time above, just reached by filtering on the
+      // call's own status instead (a 'cash_tip_sweep' call has no
+      // payment_id/finalized_at of its own — see 20261220150000_cash_tip_
+      // sweep.sql's own comment).
+      supabase
+        .from('waiter_calls')
+        .select('cash_tip_sweep_payment_ids, table_sessions!inner(restaurant_id)')
+        .eq('call_type', 'cash_tip_sweep')
+        .eq('status', 'resolved')
+        .eq('table_sessions.restaurant_id', restaurantId)
+        .returns<{ cash_tip_sweep_payment_ids: string[] | null }[]>(),
     ]);
 
     const pendingByItemId = new Map((pendingRequests ?? []).map((r) => [r.order_item_id, r.id]));
@@ -538,13 +555,24 @@ export function useAccounts(restaurantId: string | undefined) {
     // Cash verification procedure sync (2026-12-19) — see
     // AccountParticipant.cashVerified's own comment below.
     const verifiedPaymentIds = new Set((cashDeclarations ?? []).map((d) => d.payment_id).filter((id): id is string => id !== null));
+    // Table-wide cash-tip sweep (2026-12-20) — a SEPARATE source of
+    // "verified", for a card payment's own cash-declared tip (never
+    // covered by cash_payment_declarations above at all — see
+    // 20261220150000_cash_tip_sweep.sql's own comment).
+    const verifiedSweptPaymentIds = new Set((cashTipSweepCalls ?? []).flatMap((c) => c.cash_tip_sweep_payment_ids ?? []));
     const cashVerifiedByParticipantId = new Map<string, boolean>();
     // Diner name column (2026-12-10) — participantKey -> user_id, resolved
     // to a real display_name in one batched RPC call once every row has
     // been processed (see get_participant_display_names's own call below).
     const userIdByParticipantKey = new Map<string, string>();
     for (const p of paymentRows ?? []) {
-      const isVerifiedCashPayment = p.payment_method === 'cash' && verifiedPaymentIds.has(p.id);
+      // Safe to apply uniformly per payment row: a credit-card payment's
+      // cashVerified only ever matters for its tip_payment_method==='cash'
+      // check (anyCashTipUnverified below) — its own paymentMethod is
+      // 'credit_card', so anyCashUnverified (which requires paymentMethod
+      // ==='cash') never reads this flag for that row either way.
+      const isVerifiedCashPayment =
+        (p.payment_method === 'cash' && verifiedPaymentIds.has(p.id)) || (p.payment_method === 'credit_card' && verifiedSweptPaymentIds.has(p.id));
       for (const share of p.payment_participant_shares ?? []) {
         totalTipBySessionId.set(p.session_id, (totalTipBySessionId.get(p.session_id) ?? 0) + Number(share.tip_amount));
         tipByParticipantId.set(share.participant_id, (tipByParticipantId.get(share.participant_id) ?? 0) + Number(share.tip_amount));
@@ -1110,6 +1138,13 @@ export function useAccounts(restaurantId: string | undefined) {
         // payment_participant_shares, so without this the "מזומן, לא מאומת"
         // badges would only flip on the next 15s poll instead of live.
         .on('postgres_changes', { event: '*', schema: 'public', table: 'cash_payment_declarations' }, () => void refresh())
+        // Table-wide cash-tip sweep (2026-12-20) — a sweep call's own
+        // status flipping to 'resolved' is this flow's equivalent signal
+        // (see cashTipSweepCalls' own comment above); without this it'd
+        // only flip live via the already-subscribed payment_participant_
+        // shares/order_items changes that happened to also be true at that
+        // exact moment, not reliably.
+        .on('postgres_changes', { event: '*', schema: 'public', table: 'waiter_calls' }, () => void refresh())
         .subscribe((status, err) => {
           if (status === 'SUBSCRIBED') {
             void refresh();

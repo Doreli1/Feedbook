@@ -757,10 +757,11 @@ const translations = {
     // here. A tip jar/bowl the restaurant can place on each table is the
     // realistic equivalent instead.
     billSummaryTipDeliveryCashNote: 'אפשר להשאיר ₪{amount} במזומן על השולחן (למשל בקערית הטיפים, אם יש) או למסור אותם ישירות לצוות — איך שנוח לכם. תודה שאתם דואגים לצוות שלנו!',
-    // Shown under the total line only once it excludes a cash-declared tip
-    // (chargeNow !== total) — explains why it's lower than the tip line
-    // right above it.
-    billSummaryTipExcludedFromChargeNote: 'לא כולל ₪{amount} טיפ שיימסר במזומן בשולחן',
+    // Shown under the (now tip-inclusive) total line only when the actual
+    // card charge below it still excludes a cash-declared tip (chargeNow !==
+    // total, 2026-12-21 reworded — see bill-summary.tsx's own comment on the
+    // total row above for why).
+    billSummaryTipExcludedFromChargeNote: 'התשלום בפועל לא כולל ₪{amount} טיפ שיימסר במזומן בשולחן',
     // Shown directly under the price breakdown's total line (2026-11-08).
     billSummaryVatNote: 'המחיר כולל מע"מ',
     billSummaryPaymentPreferenceTitle: 'העדפה לתשלום',
@@ -781,11 +782,23 @@ const translations = {
     billSummaryCashReasonSubject: 'בקשה לתשלום במזומן',
     billSummarySmsReceiptLabel: 'קבלת חשבונית תישלח בהודעת SMS',
     billSummaryPayButton: 'בצעו תשלום',
+    // Small green sticker next to the price pill on the pay button itself
+    // (2026-12-21, explicit user request) — shown only while chargeNow
+    // excludes a cash-declared tip (chargeNow !== total), flagging right on
+    // the button that this specific charge is lower than the now
+    // tip-inclusive "מחיר" line above it.
+    billSummaryNoTipChargeBadge: 'ללא הטיפ',
     // 2026-11-09, real bug found live — dedicated message for the payment-
     // confirmation modal, which used to reuse endVisitDoneMessage ("הביקור
     // שלכם הסתיים") — the wrong copy, borrowed from the unrelated "end
     // visit without ordering" flow.
     billSummaryPaymentDoneMessage: 'התשלום בוצע בהצלחה וחשבונכם נסגר. נשמח לראותכם בפעם הבאה.',
+    // Dedicated button label (2026-12-21, explicit user request) for this one
+    // modal specifically — the shared `gotIt` ("הבנתי") key is reused by
+    // dozens of other modals across the whole app (error dialogs, info
+    // notices, etc.), so this is its own key rather than changing that
+    // shared wording everywhere.
+    billSummaryPaymentDoneConfirmButton: 'אישור',
     billSummaryCloseFailedTitle: 'לא הצלחנו לסגור את החשבון',
     billSummaryCloseFailedMessage: 'משהו השתבש בסגירת החשבון. נסו שוב בעוד רגע.',
     // "End visit without an order" flow (2026-10-19, user request):
@@ -812,6 +825,7 @@ const translations = {
     sessionClosedTitle: 'החשבון נסגר',
     sessionClosedMessage: 'החשבון שאליו הייתם מחוברים נסגר. סרקו את קוד ה-QR שוב כדי להצטרף מחדש.',
     endVisitHasPendingOrdersMessage: 'התקבלה הזמנה חדשה בחשבון שלכם - לא ניתן לסיים את הביקור כרגע.',
+    endVisitHasUnpaidBalanceMessage: 'יש לכם יתרה לתשלום בחשבון המשותף - לא ניתן לסיים את הביקור כרגע.',
     accountNoItemsYet: 'עדיין לא הוזמנו מנות.',
 
     // Restaurant details
@@ -1340,7 +1354,7 @@ const translations = {
     billSummaryTipDeliveryWithPaymentButton: 'With the payment',
     billSummaryTipDeliveryCashButton: 'In cash',
     billSummaryTipDeliveryCashNote: 'You can leave ₪{amount} in cash on the table (for example, in a tip jar, if there is one) or hand it directly to the staff — whatever works for you. Thanks for looking out for our team!',
-    billSummaryTipExcludedFromChargeNote: 'Not including ₪{amount} tip to be given in cash at the table',
+    billSummaryTipExcludedFromChargeNote: 'The actual charge does not include ₪{amount} tip to be given in cash at the table',
     billSummaryVatNote: 'Price includes VAT',
     billSummaryPaymentPreferenceTitle: 'Payment preference',
     billSummaryCardLabel: 'Mastercard •••• 5555',
@@ -1349,7 +1363,9 @@ const translations = {
     billSummaryCashReasonSubject: 'Request to pay by cash',
     billSummarySmsReceiptLabel: 'Receive the receipt by SMS',
     billSummaryPayButton: 'Make payment',
+    billSummaryNoTipChargeBadge: 'No tip',
     billSummaryPaymentDoneMessage: 'Your payment went through and the account is closed. We hope to see you again soon.',
+    billSummaryPaymentDoneConfirmButton: 'Confirm',
     billSummaryCloseFailedTitle: "We couldn't close the account",
     billSummaryCloseFailedMessage: 'Something went wrong closing the account. Please try again in a moment.',
     endVisitConfirmTitle: 'End visit',
@@ -1374,6 +1390,7 @@ const translations = {
     sessionClosedTitle: 'This account was closed',
     sessionClosedMessage: 'The account you were connected to has been closed. Scan the QR code again to rejoin.',
     endVisitHasPendingOrdersMessage: "A new order just came in on your account — you can't end your visit right now.",
+    endVisitHasUnpaidBalanceMessage: "You have an unpaid balance on the shared account — you can't end your visit right now.",
     accountNoItemsYet: 'No dishes ordered yet.',
 
     kosherCertified: 'Kosher Certified',

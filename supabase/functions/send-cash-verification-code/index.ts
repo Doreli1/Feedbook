@@ -113,7 +113,11 @@ Deno.serve(async (req) => {
   if (callError || !call) {
     return errorResponse("NOT_FOUND", "Waiter call not found for this restaurant", 404);
   }
-  if (call.call_type !== "cash_payment" || call.status === "resolved") {
+  // Widened (2026-12-20) to also accept 'cash_tip_sweep' — see
+  // 20261220150000_cash_tip_sweep.sql's own comment: the new table-wide
+  // cash-tip-sweep call reuses this exact same identity-verification step,
+  // never a separate one.
+  if ((call.call_type !== "cash_payment" && call.call_type !== "cash_tip_sweep") || call.status === "resolved") {
     return errorResponse("NOT_A_PENDING_CASH_PAYMENT_CALL", "This call is not an open cash-payment request", 409);
   }
 

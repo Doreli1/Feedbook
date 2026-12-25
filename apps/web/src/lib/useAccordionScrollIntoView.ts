@@ -34,14 +34,29 @@ export function useAccordionScrollIntoView(expanded: boolean) {
   // transition into `true`), the effect's very first run — on mount, for
   // every row on the page, most of them collapsed — would otherwise also
   // count as "a change" and scroll every one of them into view as soon as
-  // the screen loads. Skipped once, then never again.
-  const isFirstRender = useRef(true);
+  // the screen loads.
+  //
+  // Tracked as "the last `expanded` value this effect actually saw", not a
+  // one-shot "have I ever run before" flag (2026-12-20, real bug found live
+  // — a tab switch that mounts a fresh batch of rows scrolled the page to
+  // one of them every time, in dev only). React 19 StrictMode deliberately
+  // double-invokes a freshly-mounted effect (run → cleanup → run again) to
+  // catch exactly this class of bug; a one-shot flag flips to "seen" on the
+  // FIRST of those two invocations, so the SECOND one — same mount, same
+  // unchanged `expanded` value — reads as a genuine transition and fires the
+  // scroll loop anyway. Comparing against the actual previous value instead
+  // is immune to that: both of StrictMode's mount invocations see the same
+  // `expanded` as last time (no real change yet), so neither fires; a real
+  // later transition (never double-invoked, only initial mount is) still
+  // compares correctly against whatever value actually preceded it.
+  const prevExpanded = useRef(expanded);
 
   useEffect(() => {
     if (expanded) setEverExpanded(true);
 
-    if (isFirstRender.current) {
-      isFirstRender.current = false;
+    const changed = prevExpanded.current !== expanded;
+    prevExpanded.current = expanded;
+    if (!changed) {
       return;
     }
 

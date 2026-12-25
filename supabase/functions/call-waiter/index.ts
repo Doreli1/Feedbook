@@ -119,13 +119,30 @@ Deno.serve(async (req) => {
   // while building confirm-cash-payment's own group-settlement fix): a
   // dependent (billed_to_participant_id set) requesting cash payment used
   // to file the call against their own literal row — but confirm-cash-
-  // payment settles the GROUP ANCHOR (the owner), same as confirm-card-
-  // payment already does, so a dependent's own cash request never reached
-  // their real combined account at all. Resolved the exact same way
-  // confirm-card-payment's own groupAnchorId already is: the caller's own
-  // billed_to_participant_id when they're a dependent, or just themselves
-  // otherwise.
-  const cashPaymentAnchorId = participant.billed_to_participant_id ?? participant.id;
+  // payment used to always settle the GROUP ANCHOR (the owner), same as
+  // confirm-card-payment used to, so a dependent's own cash request never
+  // reached their real combined account at all under 'full' mode.
+  //
+  // Real bug found live 2026-12-20 (account #306126, follow-up): anchoring
+  // EVERY dependent's cash request at the owner was only ever correct under
+  // 'full' mode (the owner explicitly covers everyone). Under 'even' mode,
+  // each member is supposed to pay their own equal share independently —
+  // see confirm-card-payment/confirm-cash-payment's own 2026-12-20 fix
+  // comments — so a dependent's own cash request must anchor at THEMSELVES,
+  // not the owner, or a waiter confirming it would settle the whole group
+  // instead of just this one diner. Only matters when the caller IS a
+  // dependent: when they're the owner, the anchor is always their own id
+  // either way.
+  let cashPaymentAnchorId = participant.id;
+  if (callType === "cash_payment" && participant.billed_to_participant_id) {
+    const { data: ownerRow } = await admin
+      .from("session_participants")
+      .select("account_split_mode")
+      .eq("id", participant.billed_to_participant_id)
+      .maybeSingle();
+    const ownerSplitMode = ownerRow?.account_split_mode === "full" ? "full" : "even";
+    cashPaymentAnchorId = ownerSplitMode === "full" ? participant.billed_to_participant_id : participant.id;
+  }
 
   const { data: session, error: sessionError } = await admin
     .from("table_sessions")
