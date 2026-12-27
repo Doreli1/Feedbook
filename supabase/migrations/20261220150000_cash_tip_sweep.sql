@@ -63,7 +63,14 @@ alter table waiter_calls
 -- coins/notes total for the whole sweep, never a per-diner declaration
 -- (explicit user decision).
 create table cash_tip_sweep_declarations (
-  id uuid primary key default uuid_generate_v4(),
+  -- Schema-qualified (unlike every other table's own unqualified
+  -- uuid_generate_v4() default) — found live applying this migration to the
+  -- cloud project via `supabase db push`: that CLI's own raw connection
+  -- doesn't carry the "extensions" schema in its search_path the way the
+  -- Management API/Studio path every earlier migration was applied through
+  -- does, so the unqualified name resolved to nothing there even though the
+  -- extension itself is installed.
+  id uuid primary key default extensions.uuid_generate_v4(),
   waiter_call_id uuid not null references waiter_calls(id),
   restaurant_id uuid not null references restaurants(id),
   verified_staff_id uuid not null references staff(id),

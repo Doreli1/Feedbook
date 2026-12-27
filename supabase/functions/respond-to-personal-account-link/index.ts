@@ -119,6 +119,48 @@ Deno.serve(async (req) => {
     if (!caller.pending_billing_request_from) {
       return errorResponse("NO_PENDING_REQUEST", "You have no pending request to approve", 404);
     }
+
+    // "No group merging, ever" (2026-12-13, explicit user request) —
+    // link-personal-account-members already refuses to let anyone send a
+    // request TO someone who already owns a group (its own targetsOwning
+    // check), but only at the moment the request is SENT. A race was found
+    // live (2026-12-27): the caller can become an owner of their OWN new
+    // dependent afterward — by separately sending and getting approved for
+    // an unrelated request — in the window between when this older request
+    // was sent to them and when they get around to approving it (both fit
+    // inside the shared 1-minute request-validity window). Approving in
+    // that state would silently build exactly the two-level merge chain the
+    // rule forbids. Re-checked here, right before promoting, for the same
+    // reason link-personal-account-members checks it at send time.
+    const { data: ownDependents } = await admin
+      .from("session_participants")
+      .select("id")
+      .eq("billed_to_participant_id", caller.id)
+      .limit(1);
+    if ((ownDependents ?? []).length > 0) {
+      return errorResponse("ALREADY_LINKED", "You already have your own shared account and cannot join another", 409);
+    }
+
+    // Mirror of the check above, from the other end of the same chain (found
+    // live 2026-12-27, same question asked about the opposite ordering): the
+    // person this request would make the caller a dependent OF
+    // (pending_billing_request_from) might themselves have, in the
+    // meantime, become someone ELSE's dependent first — e.g. they approved
+    // an unrelated request just before this one is approved. Promoting this
+    // one afterward would still build the same forbidden two-level chain,
+    // just assembled in the other order (approve-then-recruit instead of
+    // recruit-then-approve) — the first check alone doesn't catch this
+    // direction, since at the time THIS request was sent, its target
+    // (the caller) was still free.
+    const { data: proposedOwner } = await admin
+      .from("session_participants")
+      .select("billed_to_participant_id")
+      .eq("id", caller.pending_billing_request_from)
+      .maybeSingle();
+    if (proposedOwner?.billed_to_participant_id) {
+      return errorResponse("ALREADY_LINKED", "The person you're about to join is already part of another personal account", 409);
+    }
+
     const { error: approveError } = await admin
       .from("session_participants")
       .update({ billed_to_participant_id: caller.pending_billing_request_from, pending_billing_request_from: null, pending_billing_request_at: null })
