@@ -105,6 +105,98 @@ export type Database = {
           },
         ]
       }
+      cash_discrepancy_reports: {
+        Row: {
+          actual_amount: number
+          category: string
+          created_at: string
+          declared_amount: number
+          declaring_staff_name: string
+          details: string
+          diner_name: string | null
+          general_account_number: string | null
+          id: string
+          personal_account_number: string | null
+          resolution_notes: string | null
+          resolved_at: string | null
+          resolved_by: string | null
+          restaurant_id: string
+          session_id: string
+          status: string
+          subject: string
+          waiter_call_id: string
+        }
+        Insert: {
+          actual_amount: number
+          category: string
+          created_at?: string
+          declared_amount: number
+          declaring_staff_name: string
+          details: string
+          diner_name?: string | null
+          general_account_number?: string | null
+          id?: string
+          personal_account_number?: string | null
+          resolution_notes?: string | null
+          resolved_at?: string | null
+          resolved_by?: string | null
+          restaurant_id: string
+          session_id: string
+          status?: string
+          subject: string
+          waiter_call_id: string
+        }
+        Update: {
+          actual_amount?: number
+          category?: string
+          created_at?: string
+          declared_amount?: number
+          declaring_staff_name?: string
+          details?: string
+          diner_name?: string | null
+          general_account_number?: string | null
+          id?: string
+          personal_account_number?: string | null
+          resolution_notes?: string | null
+          resolved_at?: string | null
+          resolved_by?: string | null
+          restaurant_id?: string
+          session_id?: string
+          status?: string
+          subject?: string
+          waiter_call_id?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "cash_discrepancy_reports_resolved_by_fkey"
+            columns: ["resolved_by"]
+            isOneToOne: false
+            referencedRelation: "staff"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "cash_discrepancy_reports_restaurant_id_fkey"
+            columns: ["restaurant_id"]
+            isOneToOne: false
+            referencedRelation: "restaurants"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "cash_discrepancy_reports_session_id_fkey"
+            columns: ["session_id"]
+            isOneToOne: false
+            referencedRelation: "table_sessions"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "cash_discrepancy_reports_waiter_call_id_fkey"
+            columns: ["waiter_call_id"]
+            isOneToOne: false
+            referencedRelation: "waiter_calls"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
       cash_payment_declarations: {
         Row: {
           bill_bills_amount: number | null
@@ -172,6 +264,64 @@ export type Database = {
           },
           {
             foreignKeyName: "cash_payment_declarations_waiter_call_id_fkey"
+            columns: ["waiter_call_id"]
+            isOneToOne: false
+            referencedRelation: "waiter_calls"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
+      cash_tip_sweep_declarations: {
+        Row: {
+          bills_amount: number | null
+          coins_amount: number | null
+          created_at: string
+          finalized_at: string | null
+          id: string
+          restaurant_id: string
+          verified_at: string
+          verified_staff_id: string
+          waiter_call_id: string
+        }
+        Insert: {
+          bills_amount?: number | null
+          coins_amount?: number | null
+          created_at?: string
+          finalized_at?: string | null
+          id?: string
+          restaurant_id: string
+          verified_at?: string
+          verified_staff_id: string
+          waiter_call_id: string
+        }
+        Update: {
+          bills_amount?: number | null
+          coins_amount?: number | null
+          created_at?: string
+          finalized_at?: string | null
+          id?: string
+          restaurant_id?: string
+          verified_at?: string
+          verified_staff_id?: string
+          waiter_call_id?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "cash_tip_sweep_declarations_restaurant_id_fkey"
+            columns: ["restaurant_id"]
+            isOneToOne: false
+            referencedRelation: "restaurants"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "cash_tip_sweep_declarations_verified_staff_id_fkey"
+            columns: ["verified_staff_id"]
+            isOneToOne: false
+            referencedRelation: "staff"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "cash_tip_sweep_declarations_waiter_call_id_fkey"
             columns: ["waiter_call_id"]
             isOneToOne: false
             referencedRelation: "waiter_calls"
@@ -2059,7 +2209,13 @@ export type Database = {
         Row: {
           acknowledged_at: string | null
           call_type: string
+          cancelled_at: string | null
+          cancelled_by: string | null
           cash_payment_participant_id: string | null
+          cash_tip_amount: number | null
+          cash_tip_percent: number | null
+          cash_tip_sweep_amount: number | null
+          cash_tip_sweep_payment_ids: string[] | null
           created_at: string
           id: string
           reason: string | null
@@ -2072,7 +2228,13 @@ export type Database = {
         Insert: {
           acknowledged_at?: string | null
           call_type?: string
+          cancelled_at?: string | null
+          cancelled_by?: string | null
           cash_payment_participant_id?: string | null
+          cash_tip_amount?: number | null
+          cash_tip_percent?: number | null
+          cash_tip_sweep_amount?: number | null
+          cash_tip_sweep_payment_ids?: string[] | null
           created_at?: string
           id?: string
           reason?: string | null
@@ -2085,7 +2247,13 @@ export type Database = {
         Update: {
           acknowledged_at?: string | null
           call_type?: string
+          cancelled_at?: string | null
+          cancelled_by?: string | null
           cash_payment_participant_id?: string | null
+          cash_tip_amount?: number | null
+          cash_tip_percent?: number | null
+          cash_tip_sweep_amount?: number | null
+          cash_tip_sweep_payment_ids?: string[] | null
           created_at?: string
           id?: string
           reason?: string | null
@@ -2096,6 +2264,13 @@ export type Database = {
           table_id?: string
         }
         Relationships: [
+          {
+            foreignKeyName: "waiter_calls_cancelled_by_fkey"
+            columns: ["cancelled_by"]
+            isOneToOne: false
+            referencedRelation: "staff"
+            referencedColumns: ["id"]
+          },
           {
             foreignKeyName: "waiter_calls_cash_payment_participant_id_fkey"
             columns: ["cash_payment_participant_id"]
@@ -2299,7 +2474,7 @@ export type Database = {
         Returns: number
       }
       notify_order_item_cancelled: {
-        Args: { p_order_item_id: string }
+        Args: { p_cancelled_by_staff?: boolean; p_order_item_id: string }
         Returns: undefined
       }
       notify_order_item_updated: {
@@ -2385,6 +2560,10 @@ export type Database = {
           p_quantity: number
         }
         Returns: number
+      }
+      void_item_shares_contained_in_group: {
+        Args: { p_any_group_participant_id: string; p_session_id: string }
+        Returns: undefined
       }
     }
     Enums: {

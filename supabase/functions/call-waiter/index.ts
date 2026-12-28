@@ -168,16 +168,27 @@ Deno.serve(async (req) => {
   // CallWaiterButton.tsx's own handlePress), since a diner who re-taps
   // "בצעו תשלום" genuinely already has a request on file; nothing was lost.
   if (callType === "cash_payment") {
+    // status = 'open' specifically, not merely != 'resolved' (real bug
+    // found 2026-12-27 while adding the diner's own cancel action,
+    // cancel-cash-payment-request/index.ts): a 'cancelled' call would
+    // otherwise still match here and permanently block this same account
+    // from ever filing a new cash-payment request again for the rest of
+    // the visit — this check predates 'cancelled' being reachable from a
+    // diner's own action at all (it used only to result from a rare,
+    // staff-mediated cancel), so that case was never actually intended.
     const { data: existingCall } = await admin
       .from("waiter_calls")
       .select("id")
       .eq("call_type", "cash_payment")
       .eq("cash_payment_participant_id", cashPaymentAnchorId)
-      .neq("status", "resolved")
+      .eq("status", "open")
       .limit(1)
       .maybeSingle();
     if (existingCall) {
-      return errorResponse("CASH_PAYMENT_ALREADY_PENDING", "A cash-payment request for this account is already open", 409);
+      return jsonResponse(
+        { error: { code: "CASH_PAYMENT_ALREADY_PENDING", message: "A cash-payment request for this account is already open" }, waiter_call_id: existingCall.id },
+        409,
+      );
     }
   }
 

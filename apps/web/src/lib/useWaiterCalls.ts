@@ -59,10 +59,7 @@ export interface KitchenWaiterCall {
   // request — a "diners paid / total" count on the account-hierarchy parent
   // row). Each id is a distinct payments.id whose card-paid cash tip this
   // sweep bundles, so its length is the real number of diners behind one
-  // swept record — a 'cash_payment' call needs no such array, since by DB
-  // constraint it is always tied to exactly one diner already
-  // (cash_payment_participant_id, not fetched here since nothing in the UI
-  // needs the id itself, only the fixed count of 1 it implies).
+  // swept record.
   cashTipSweepPaymentIds: string[] | null;
   // The owning table_sessions row's own status (2026-12-24, explicit user
   // request — gates the cash_tip_sweep "collect" action: a sweep is only
@@ -77,6 +74,68 @@ export interface KitchenWaiterCall {
   // be a plain client embed on waiter_calls.resolved_by). null for an open
   // call, a 'general' call, or while the fetch is still in flight.
   resolvedByName: string | null;
+  // Only ever meaningful for a 'cash_payment' call (2026-12-28, real bug,
+  // live report — account #106674, "Dor paying in full for Uri"): the real
+  // number of diners THIS call settles, fetched alongside generalAmount/
+  // tipAmount above. A cash_payment call's own cash_payment_participant_id
+  // is always exactly one diner's FILING, but under account_split_mode
+  // 'full' that one call settles the whole billed-to group, not just the
+  // filer — see get-waiter-call-amounts/index.ts's own comment for exactly
+  // how this is derived (the real settled share count once resolved, a
+  // live preview of the group size while still open). null while the fetch
+  // is in flight/failed, for a 'general' call, or for a 'cash_tip_sweep'
+  // call (which already has its own real count via
+  // cashTipSweepPaymentIds.length above).
+  cashPaymentDinerCount: number | null;
+  // Same shape/lifecycle as cashPaymentDinerCount above (2026-12-28, direct
+  // follow-up to it — user's own words: "באימות זה גם כן צריך להיות
+  // מסונכרן"): the actual diner identities a cash_payment call settles, so
+  // CashVerificationModal can show staff WHO is covered, not just how many.
+  // null under the same conditions as cashPaymentDinerCount; [] for a
+  // resolved cash_tip_sweep (consolidated, no single settlement list).
+  cashPaymentDiners: { displayName: string; personalAccountDisplay: string }[] | null;
+  // Real bug, live report (2026-12-28, account #106674, 6 identical
+  // resolved rows summing to 768/48/720₪ and "12/12" diners instead of the
+  // one real 128/8/120₪ payment): confirm-cash-payment's own ALREADY_PAID
+  // guard already stops a diner being charged twice for real — a
+  // duplicate cash_payment call filed after the account is settled gets
+  // auto-resolved with no new real payment. But get-waiter-call-amounts'
+  // resolved branch looks up "any paid cash share for this participant",
+  // not the specific payment that resolved THIS call, so every stale
+  // duplicate resolved call reports the SAME one real payment's amounts.
+  // ServiceScreen.tsx's groupCashCallsByAccount uses this id to dedupe —
+  // only the first resolved call seen for a given paymentId counts toward
+  // the account's totals. null for a still-open call or a cash_tip_sweep
+  // (never duplicated this way).
+  cashPaymentPaymentId: string | null;
+  // Set only when a diner cancelled their OWN open cash_payment request
+  // from the mobile app (2026-12-27 — see cancel-cash-payment-request/
+  // index.ts and 20261227210000_cash_payment_request_diner_cancel.sql):
+  // server-written free text combining the diner's own typed reason with a
+  // fixed explanatory prefix. A staff-side cancel (cancel-waiter-call/
+  // index.ts) never sets this column, so it stays null for that path —
+  // ServiceScreen.tsx only ever shows it when non-null, never a generic
+  // fallback string for the staff-cancelled case.
+  cancellationNote: string | null;
+  // Real follow-up (2026-12-28, explicit user request): the "סועדים
+  // ששילמו" parent-row column's own denominator used to be totalDinerCount
+  // (a SUM of dinerCountForCall across this account's own cash-declaration
+  // history) — coincidentally right only when every diner at the table
+  // happens to pay through the SAME cash declaration(s); wrong the moment
+  // someone pays by card, or never pays at all, since they'd never be
+  // counted. First attempt filtered to currently-ACTIVE session_participants
+  // (left_at is null) — WRONG, caught by the user's own follow-up question:
+  // confirm-cash-payment/confirm-card-payment set left_at on every settled
+  // diner the MOMENT their payment resolves (same "done with visit" signal
+  // leave-session uses), so filtering to left_at IS NULL made the
+  // denominator shrink to match the numerator right when people pay —
+  // exactly backwards from "X out of Y diners paid". Fixed: count EVERY
+  // session_participants row for this session (no left_at filter at all) —
+  // the total number of diners who were ever part of this table visit,
+  // regardless of whether they've since paid/left. null while the fetch is
+  // in flight/failed, or for a 'general' call (ServiceScreen never shows
+  // this column there).
+  sessionDinerCount: number | null;
 }
 
 interface RawRow {
@@ -87,7 +146,8 @@ interface RawRow {
   status: WaiterCallStatus;
   call_type: 'general' | 'cash_payment' | 'cash_tip_sweep';
   cash_tip_sweep_payment_ids: string[] | null;
-  table_sessions: { restaurant_id: string; session_account_number: string; opened_at: string; status: string } | null;
+  cancellation_note: string | null;
+  table_sessions: { id: string; restaurant_id: string; session_account_number: string; opened_at: string; status: string } | null;
   tables: { table_number: string } | null;
 }
 
@@ -114,7 +174,7 @@ export function useWaiterCalls(restaurantId: string | undefined) {
     const { data } = await supabase
       .from('waiter_calls')
       .select(
-        'id, reason, created_at, resolved_at, status, call_type, cash_tip_sweep_payment_ids, table_sessions!inner(restaurant_id, session_account_number, opened_at, status), tables(table_number)',
+        'id, reason, created_at, resolved_at, status, call_type, cash_tip_sweep_payment_ids, cancellation_note, table_sessions!inner(id, restaurant_id, session_account_number, opened_at, status), tables(table_number)',
       )
       .eq('table_sessions.restaurant_id', restaurantId)
       .order('created_at', { ascending: false })
@@ -135,6 +195,11 @@ export function useWaiterCalls(restaurantId: string | undefined) {
       sessionStatus: row.table_sessions?.status ?? null,
       cashTipSweepPaymentIds: row.cash_tip_sweep_payment_ids,
       resolvedByName: null,
+      cashPaymentDinerCount: null,
+      cashPaymentDiners: null,
+      cashPaymentPaymentId: null,
+      cancellationNote: row.cancellation_note,
+      sessionDinerCount: null,
     }));
     setCalls(rows);
 
@@ -145,14 +210,34 @@ export function useWaiterCalls(restaurantId: string | undefined) {
     // amount-revealing call in this app already goes through.
     if (rows.some((row) => row.callType === 'cash_payment' || row.callType === 'cash_tip_sweep')) {
       const { data: amountsData, error: amountsError } = await supabase.functions.invoke<{
-        amounts?: Record<string, { generalAmount: number; tipAmount: number; resolvedByName: string | null }>;
+        amounts?: Record<
+          string,
+          {
+            generalAmount: number;
+            tipAmount: number;
+            resolvedByName: string | null;
+            dinerCount: number;
+            diners: { displayName: string; personalAccountDisplay: string }[];
+            paymentId: string | null;
+          }
+        >;
       }>('get-waiter-call-amounts', { body: { restaurant_id: restaurantId } });
       if (!amountsError && amountsData?.amounts) {
         const amounts = amountsData.amounts;
         setCalls((prev) =>
           prev.map((row) => {
             const found = amounts[row.id];
-            return found ? { ...row, generalAmount: found.generalAmount, tipAmount: found.tipAmount, resolvedByName: found.resolvedByName } : row;
+            return found
+              ? {
+                  ...row,
+                  generalAmount: found.generalAmount,
+                  tipAmount: found.tipAmount,
+                  resolvedByName: found.resolvedByName,
+                  cashPaymentDinerCount: found.dinerCount,
+                  cashPaymentDiners: found.diners,
+                  cashPaymentPaymentId: found.paymentId,
+                }
+              : row;
           }),
         );
       } else if (amountsError) {
@@ -162,6 +247,44 @@ export function useWaiterCalls(restaurantId: string | undefined) {
         // columns stuck on "—" forever with nothing in the UI or the
         // console explaining why.
         console.error('useWaiterCalls: get-waiter-call-amounts failed', amountsError);
+      }
+
+      // Real follow-up (2026-12-28, explicit user request — see
+      // sessionDinerCount's own comment on KitchenWaiterCall): a direct
+      // client read, not folded into get-waiter-call-amounts, since it's
+      // not staff-only derived data — the participant count for a session
+      // a waiter can already see is no more sensitive than the session
+      // itself (session_participants RLS already allows this). Deliberately
+      // NO `.is('left_at', null)` filter — see the field's own comment for
+      // why "active only" was wrong (payment completion itself sets
+      // left_at, so it would shrink the denominator exactly when people pay).
+      const sessionIdByCallId = new Map<string, string>();
+      for (const row of data ?? []) {
+        if ((row.call_type === 'cash_payment' || row.call_type === 'cash_tip_sweep') && row.table_sessions?.id) {
+          sessionIdByCallId.set(row.id, row.table_sessions.id);
+        }
+      }
+      const distinctSessionIds = [...new Set(sessionIdByCallId.values())];
+      if (distinctSessionIds.length > 0) {
+        const { data: allParticipants, error: participantsError } = await supabase
+          .from('session_participants')
+          .select('session_id')
+          .in('session_id', distinctSessionIds);
+        if (!participantsError && allParticipants) {
+          const countBySessionId = new Map<string, number>();
+          for (const p of allParticipants) {
+            countBySessionId.set(p.session_id, (countBySessionId.get(p.session_id) ?? 0) + 1);
+          }
+          setCalls((prev) =>
+            prev.map((row) => {
+              const sessionId = sessionIdByCallId.get(row.id);
+              const count = sessionId ? (countBySessionId.get(sessionId) ?? 0) : null;
+              return count === null ? row : { ...row, sessionDinerCount: count };
+            }),
+          );
+        } else if (participantsError) {
+          console.error('useWaiterCalls: session_participants count fetch failed', participantsError);
+        }
       }
     }
   }, [restaurantId]);

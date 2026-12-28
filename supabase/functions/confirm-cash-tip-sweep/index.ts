@@ -54,6 +54,47 @@ function errorResponse(code: string, message: string, status: number) {
   return jsonResponse({ error: { code, message } }, status);
 }
 
+// Cash-declaration discrepancy reporting (2026-12-27, explicit user
+// decision) — see 20261227100000_cash_discrepancy_reports.sql's own
+// comment, and confirm-cash-payment/index.ts's own identically-shaped
+// recordTipDiscrepancy for the full story. A tip_sweep mismatch is
+// always the non-critical (tip-only) case — this call is pure cash
+// reconciliation after every diner at the table already paid, never the
+// real bill/charge — so it never blocks, same as confirm-cash-payment's
+// own tip-only branch. personal_account_number/diner_name stay null: a
+// sweep total is consolidated across several diners' card payments, so
+// there's no single one to attribute it to.
+async function recordTipSweepDiscrepancy(
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  admin: any,
+  restaurantId: string,
+  sessionId: string,
+  waiterCallId: string,
+  generalAccountNumber: string,
+  verifiedStaffId: string,
+  declaredAmount: number,
+  actualAmount: number,
+): Promise<void> {
+  const { data: staffRow } = await admin.from("staff").select("first_name, last_name").eq("id", verifiedStaffId).maybeSingle();
+  const declaringStaffName = [staffRow?.first_name, staffRow?.last_name].filter(Boolean).join(" ") || "לא ידוע";
+  const details = `הפרש של ₪${Math.abs(actualAmount - declaredAmount).toFixed(2)} בין סכום האיסוף המוצהר (₪${declaredAmount.toFixed(2)}) לסכום שנספר בפועל (₪${actualAmount.toFixed(2)})`;
+  const { error } = await admin.from("cash_discrepancy_reports").insert({
+    restaurant_id: restaurantId,
+    session_id: sessionId,
+    waiter_call_id: waiterCallId,
+    category: "tip_sweep",
+    subject: "אי-התאמת איסוף טיפים מצטבר",
+    details,
+    declared_amount: declaredAmount,
+    actual_amount: actualAmount,
+    declaring_staff_name: declaringStaffName,
+    general_account_number: generalAccountNumber,
+  });
+  if (error) {
+    console.error("confirm-cash-tip-sweep: failed to record discrepancy report", error);
+  }
+}
+
 Deno.serve(async (req) => {
   if (req.method === "OPTIONS") {
     return new Response(null, { headers: CORS_HEADERS });
@@ -106,13 +147,14 @@ Deno.serve(async (req) => {
 
   const { data: call, error: callError } = await admin
     .from("waiter_calls")
-    .select("id, status, call_type, session_id, cash_tip_sweep_amount, table_sessions!inner(restaurant_id)")
+    .select("id, status, call_type, session_id, cash_tip_sweep_amount, table_sessions!inner(restaurant_id, session_account_number)")
     .eq("id", waiterCallId)
     .maybeSingle();
   if (callError || !call) {
     return errorResponse("NOT_FOUND", "Waiter call not found", 404);
   }
-  const restaurantId = (call.table_sessions as unknown as { restaurant_id: string }).restaurant_id;
+  const callSession = call.table_sessions as unknown as { restaurant_id: string; session_account_number: string };
+  const restaurantId = callSession.restaurant_id;
 
   const { data: callerStaffRow } = await admin
     .from("staff")
@@ -135,7 +177,7 @@ Deno.serve(async (req) => {
 
   const { data: declaration, error: declarationError } = await admin
     .from("cash_tip_sweep_declarations")
-    .select("id, waiter_call_id, verified_at, finalized_at")
+    .select("id, waiter_call_id, verified_at, finalized_at, verified_staff_id")
     .eq("id", declarationId)
     .maybeSingle();
   if (declarationError || !declaration) {
@@ -180,8 +222,13 @@ Deno.serve(async (req) => {
   const callGroup = siblingCalls && siblingCalls.length > 0 ? siblingCalls : [{ id: waiterCallId, cash_tip_sweep_amount: call.cash_tip_sweep_amount }];
   const sweepAmount = callGroup.reduce((sum, c) => sum + Number(c.cash_tip_sweep_amount), 0);
   const AMOUNT_EPSILON = 0.005;
-  if (Math.abs(coinsAmount + billsAmount - sweepAmount) > AMOUNT_EPSILON) {
-    return errorResponse("DECLARATION_AMOUNT_MISMATCH", "Coins + notes do not add up to the real swept amount", 409);
+  const actualTotal = coinsAmount + billsAmount;
+  // Cash-declaration discrepancy reporting (2026-12-27, explicit user
+  // decision) — a tip_sweep mismatch is always the non-critical case, so
+  // it no longer blocks: report it and proceed with the real counted
+  // total (actualTotal) in place of sweepAmount below.
+  if (Math.abs(actualTotal - sweepAmount) > AMOUNT_EPSILON) {
+    await recordTipSweepDiscrepancy(admin, restaurantId, call.session_id, waiterCallId, callSession.session_account_number, declaration.verified_staff_id, sweepAmount, actualTotal);
   }
 
   const nowIso = new Date().toISOString();
@@ -206,5 +253,7 @@ Deno.serve(async (req) => {
     return errorResponse("INTERNAL_ERROR", "Failed to resolve the call", 500);
   }
 
-  return jsonResponse({ amount: sweepAmount }, 200);
+  // actualTotal (2026-12-27) — the real counted figure, not necessarily
+  // the frozen sweepAmount, on a (non-blocking) mismatch — see above.
+  return jsonResponse({ amount: actualTotal }, 200);
 });

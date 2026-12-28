@@ -7,9 +7,11 @@ import { StatusBar } from 'expo-status-bar';
 import { useFonts, Baloo2_700Bold } from '@expo-google-fonts/baloo-2';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { GlobalBillingLinkListener } from '../src/components/GlobalBillingLinkListener';
+import { GlobalCashPaymentPendingListener } from '../src/components/GlobalCashPaymentPendingListener';
 import { GlobalItemShareListener } from '../src/components/GlobalItemShareListener';
 import { getPersistedLang, I18nProvider } from '../src/lib/i18n';
 import { supabase } from '../src/lib/supabase';
+import { useTableSessionStore } from '../src/lib/tableSessionStore';
 import { colors } from '../src/theme';
 
 // Mobile UI Spec §2, rule "שפה שירותית": Hebrew/RTL is the default, but the
@@ -134,9 +136,21 @@ export default function RootLayout() {
   // lives at the root, for the app's entire lifetime, specifically to catch
   // that transition from any screen — not a duplicate of Splash's own
   // one-time initial-load decision.
+  //
+  // subAccountNumber check added 2026-12-28 (real bug, live report) — this
+  // used to always send SIGNED_IN to '/profile', even when the diner's
+  // persisted table session (useTableSessionStore) was still active: a real
+  // sign-out doesn't clear it (profile.tsx's handler never calls
+  // clearTableSession()), so a sign-out+sign-in mid-visit stranded the diner
+  // on the generic profile screen — which has no resume-awareness of its
+  // own — instead of back into their still-open table. Mirrors Splash's own
+  // exact resume condition (app/index.tsx).
   useEffect(() => {
     const { data: sub } = supabase.auth.onAuthStateChange((event) => {
-      if (event === 'SIGNED_IN') router.replace('/profile');
+      if (event === 'SIGNED_IN') {
+        const { hasHydrated, subAccountNumber } = useTableSessionStore.getState();
+        router.replace(hasHydrated && subAccountNumber ? '/menu' : '/profile');
+      }
       if (event === 'SIGNED_OUT') router.replace('/sign-in');
     });
     return () => sub.subscription.unsubscribe();
@@ -160,6 +174,11 @@ export default function RootLayout() {
         {/* "Split this item with table-mates" (2026-12-03) — same
             screen-independent reasoning as the listener above. */}
         <GlobalItemShareListener />
+        {/* Cash-payment pending state (2026-12-28, globalized out of
+            bill-summary.tsx — see that component's own top comment for why:
+            a diner reconnecting mid-wait needs to see this no matter which
+            screen they land on). */}
+        <GlobalCashPaymentPendingListener />
       </I18nProvider>
     </SafeAreaProvider>
   );

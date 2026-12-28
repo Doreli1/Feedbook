@@ -45,6 +45,18 @@ export function OrderingScreen() {
   const wrapperRef = useRef<ViewInstance>(null);
   const [chromeBottom, setChromeBottom] = useState(0);
   const [activeTab, setActiveTab] = useState<OrderingTabKey>('menu');
+  // Restores the tab the diner was last on (2026-12-28, explicit user
+  // request: reconnecting to an existing session — sign-out+sign-in, or a
+  // relaunch — should return to the same tab, not always jump back to
+  // "menu"). hasHydrated flips true asynchronously after this component's
+  // very first render (the persisted value comes from an AsyncStorage
+  // read), so the real value can't just be used as useState's initial
+  // value above; this restores it once hydration is ready, before the
+  // hasCompleteSession guard below lets any real content render, so there
+  // is no visible flash of the wrong tab.
+  const lastActiveTab = useTableSessionStore((s) => s.lastActiveTab);
+  const setLastActiveTab = useTableSessionStore((s) => s.setLastActiveTab);
+  const restoredLastTabRef = useRef(false);
   // Set when the bell's notification dropdown is tapped — passed to
   // OrderTracker so it can highlight the specific item, requested
   // 2026-09-19 right after the notification feature itself.
@@ -129,6 +141,13 @@ export function OrderingScreen() {
       router.replace('/profile');
     }
   }, [hasHydrated, hasCompleteSession, router]);
+
+  useEffect(() => {
+    if (hasHydrated && !restoredLastTabRef.current) {
+      restoredLastTabRef.current = true;
+      setActiveTab(lastActiveTab);
+    }
+  }, [hasHydrated, lastActiveTab]);
 
   // Real bug found live (2026-11-09): the bar's general account can close
   // out from under an already-connected diner — the bar's own schedule
@@ -237,6 +256,7 @@ export function OrderingScreen() {
     // instant rather than just "smoother."
     bodyOpacity.setValue(0);
     setActiveTab(tab);
+    setLastActiveTab(tab);
     Animated.timing(bodyOpacity, { toValue: 1, duration: 140, useNativeDriver: true }).start();
   }
 

@@ -280,13 +280,21 @@ function mergeCashTipSweepDuplicates(calls: KitchenWaiterCall[]): KitchenWaiterC
 
 // Real diner count behind one call (2026-12-24, explicit user request — the
 // account-hierarchy parent row's new "paid/total" diners column). A
-// cash_payment call is always exactly one diner's own declaration (DB
-// constraint: cash_payment_participant_id is never null for this type); a
 // cash_tip_sweep call bundles however many diners' card-paid cash tips it
 // covers, one payments.id per diner, into cashTipSweepPaymentIds.
+//
+// A cash_payment call used to be hardcoded to exactly 1 ("DB constraint:
+// cash_payment_participant_id is never null for this type") — true of who
+// FILED it, wrong the moment account_split_mode is 'full': real bug, live
+// report (2026-12-28, account #106674, "Dor paying in full for Uri") — one
+// such call settles the whole billed-to group, not just the filer, so the
+// parent row read "1 diner cleared" for a payment that actually cleared 2.
+// cashPaymentDinerCount (get-waiter-call-amounts/index.ts's own comment)
+// now carries the real figure; ?? 1 is only a fallback for the brief
+// window before that fetch resolves.
 function dinerCountForCall(call: KitchenWaiterCall): number {
   if (call.callType === 'cash_tip_sweep') return call.cashTipSweepPaymentIds?.length ?? 0;
-  if (call.callType === 'cash_payment') return 1;
+  if (call.callType === 'cash_payment') return call.cashPaymentDinerCount ?? 1;
   return 0;
 }
 
@@ -311,10 +319,22 @@ interface CashAccountGroup {
   totalGeneralAmount: number;
   totalTipAmount: number;
   // "X/Y diners paid" (2026-12-24, explicit user request — "כמות הסועדים
-  // ששילמו מתוך הכלל", summed across both topics). totalDinerCount counts
-  // every open+resolved call's own diners (see dinerCountForCall); a
-  // cancelled call contributes to neither — it was voided, never a real
-  // pending or completed declaration.
+  // ששילמו מתוך הכלל", summed across both topics).
+  // totalDinerCount (2026-12-28, real follow-up, explicit user request —
+  // "הצד הימני... אמור להאזין... לכמות החברים בשולחן"): used to be a SUM of
+  // dinerCountForCall across this account's own cash-declaration history —
+  // coincidentally right only when every diner at the table pays through
+  // the SAME cash declaration(s); wrong the moment someone pays by card, or
+  // never pays at all. A first attempt set this from a currently-ACTIVE
+  // (left_at IS NULL) participant count — WRONG, caught by the user's own
+  // follow-up question: paying itself sets left_at (see sessionDinerCount's
+  // own comment on KitchenWaiterCall), so the denominator shrank to match
+  // the numerator exactly when people pay. Now set directly from a call's
+  // own sessionDinerCount (every participant who was ever part of this
+  // account's session, regardless of paid/left status), taken once per
+  // group rather than accumulated — every call in the same account group
+  // shares the same session, so any one of them carries the same real
+  // count.
   totalDinerCount: number;
   totalPaidDinerCount: number;
   sweepCalls: KitchenWaiterCall[];
@@ -327,6 +347,23 @@ interface CashAccountGroup {
 // groups with no extra sort needed here.
 function groupCashCallsByAccount(calls: KitchenWaiterCall[]): CashAccountGroup[] {
   const groups = new Map<string, CashAccountGroup>();
+  // Real bug, live report (2026-12-28, account #106674, "ההיסטוריה ביצעה
+  // סכימה במקום להציג את התשלום העדכני האחרון"): confirm-cash-payment's
+  // own ALREADY_PAID guard already stops a diner being charged twice for
+  // real — filing a new cash_payment request after the account is already
+  // settled just auto-resolves that stale duplicate with no new payment.
+  // But get-waiter-call-amounts' resolved branch has no way to tell which
+  // specific payment resolved THIS specific call, so it looks up "any
+  // paid cash share for this participant" — every stale duplicate reports
+  // back the exact same one real payment's amounts. 6 such duplicates
+  // (same 128/8/120₪ each) summed below into a phantom 768/48/720₪ and
+  // "12/12" diners. Fix: track which real payment_id this account has
+  // already counted, and only count a resolved cash_payment call's
+  // amounts/diners once per distinct payment — a second, third... resolved
+  // call pointing at the SAME payment still shows up in the history list
+  // below (it genuinely happened, as a declaration), just doesn't add to
+  // the account's real totals again.
+  const countedPaymentIds = new Map<string, Set<string>>();
   for (const call of calls) {
     let group = groups.get(call.accountNumber);
     if (!group) {
@@ -343,12 +380,36 @@ function groupCashCallsByAccount(calls: KitchenWaiterCall[]): CashAccountGroup[]
       };
       groups.set(call.accountNumber, group);
     }
-    group.totalGeneralAmount += call.generalAmount ?? 0;
-    group.totalTipAmount += call.tipAmount ?? 0;
+    // Real bug, live report (2026-12-28, account #106674): this used to add
+    // every call's amount unconditionally, including cancelled ones — so a
+    // diner who cancelled a cash-payment attempt and retried (changing the
+    // tip, or splitting with a friend) a few times got EVERY abandoned
+    // attempt's amount summed into the parent row, instead of only the
+    // actual current charge. A cancelled call was never a second real
+    // charge, just a voided attempt at the same one — at most one
+    // open/resolved call exists per diner/topic at a time (a new call
+    // while one is still open returns CASH_PAYMENT_ALREADY_PENDING instead
+    // of creating a second), so excluding cancelled calls here (same guard
+    // already used below for the diner counts) naturally leaves only the
+    // single real, current amount, never a sum of retries.
+    if (call.sessionDinerCount !== null) group.totalDinerCount = call.sessionDinerCount;
     if (call.status !== 'cancelled') {
-      const diners = dinerCountForCall(call);
-      group.totalDinerCount += diners;
-      if (call.status === 'resolved') group.totalPaidDinerCount += diners;
+      const paymentId = call.cashPaymentPaymentId;
+      let seenPaymentIds = countedPaymentIds.get(call.accountNumber);
+      const alreadyCounted = paymentId !== null && (seenPaymentIds?.has(paymentId) ?? false);
+      if (!alreadyCounted) {
+        group.totalGeneralAmount += call.generalAmount ?? 0;
+        group.totalTipAmount += call.tipAmount ?? 0;
+        const diners = dinerCountForCall(call);
+        if (call.status === 'resolved') group.totalPaidDinerCount += diners;
+      }
+      if (paymentId !== null) {
+        if (!seenPaymentIds) {
+          seenPaymentIds = new Set();
+          countedPaymentIds.set(call.accountNumber, seenPaymentIds);
+        }
+        seenPaymentIds.add(paymentId);
+      }
     }
     if (call.callType === 'cash_tip_sweep') group.sweepCalls.push(call);
     else group.paymentCalls.push(call);
@@ -362,40 +423,60 @@ function groupCashCallsByAccount(calls: KitchenWaiterCall[]): CashAccountGroup[]
 // anyCashTipUnverified convention ("at least one unverified ⇒ the whole
 // thing reads unverified, never averaged") from a binary flag to three
 // states at the per-topic level, then combining the two topics.
-type TopicVerificationState = 'absent' | 'verified' | 'unverified';
+//
+// 'cancelled' added 2026-12-27 (real bug, live report) — a topic whose
+// every record was voided used to collapse into 'absent' (see the old
+// comment this replaces), which made accountVerificationStatus fall
+// through to its 'unverified' default: a cancelled-only account read as
+// "לא מאומת" at the parent row, indistinguishable from a real pending
+// problem, even though the child table's own per-record pill already said
+// "בוטלה" correctly. 'absent' now means ONLY "no record of this topic at
+// all"; "every record of this topic exists but was voided" is its own
+// state, kept apart so it never falsely reads as something still needing
+// staff attention.
+type TopicVerificationState = 'absent' | 'verified' | 'unverified' | 'cancelled';
 
-// A cancelled call was voided, never a real pending/completed declaration —
-// excluded the same way groupCashCallsByAccount's own diner-count totals
-// exclude it. 'absent' means this account has no record of this topic at
-// all (e.g. never had a card-paid cash tip), so it must not pull a
-// combined status toward either verified or unverified.
 function topicVerificationState(calls: KitchenWaiterCall[]): TopicVerificationState {
+  if (calls.length === 0) return 'absent';
   const relevant = calls.filter((call) => call.status !== 'cancelled');
-  if (relevant.length === 0) return 'absent';
+  if (relevant.length === 0) return 'cancelled';
   return relevant.every((call) => call.status === 'resolved') ? 'verified' : 'unverified';
 }
 
-type AccountVerificationStatus = 'verified' | 'partial' | 'unverified';
+type AccountVerificationStatus = 'verified' | 'partial' | 'unverified' | 'cancelled';
 
+// A cancelled topic is ignored when combined with a real verified/
+// unverified one (same spirit as 'absent' — it contributes nothing
+// needing attention): verified+cancelled still reads 'verified',
+// unverified+cancelled still reads 'unverified' (the real problem must
+// still surface). Only when NEITHER topic has a real verified/unverified
+// record, but at least one was cancelled, does the whole account read
+// 'cancelled'.
 function accountVerificationStatus(group: CashAccountGroup): AccountVerificationStatus {
-  const states = [topicVerificationState(group.sweepCalls), topicVerificationState(group.paymentCalls)].filter(
-    (state): state is Exclude<TopicVerificationState, 'absent'> => state !== 'absent',
-  );
-  if (states.length === 0) return 'unverified';
-  if (states.every((state) => state === 'verified')) return 'verified';
-  if (states.every((state) => state === 'unverified')) return 'unverified';
-  return 'partial';
+  const topicStates = [topicVerificationState(group.sweepCalls), topicVerificationState(group.paymentCalls)];
+  const real = topicStates.filter((state): state is 'verified' | 'unverified' => state === 'verified' || state === 'unverified');
+  if (real.length > 0) {
+    if (real.every((state) => state === 'verified')) return 'verified';
+    if (real.every((state) => state === 'unverified')) return 'unverified';
+    return 'partial';
+  }
+  return topicStates.some((state) => state === 'cancelled') ? 'cancelled' : 'unverified';
 }
 
 function accountVerificationStatusLabelKey(status: AccountVerificationStatus): TranslationKey {
   if (status === 'verified') return 'serviceAccountStatusVerified';
   if (status === 'partial') return 'serviceAccountStatusPartial';
+  if (status === 'cancelled') return 'serviceAccountStatusCancelled';
   return 'serviceAccountStatusUnverified';
 }
 
 function accountVerificationStatusPillClasses(status: AccountVerificationStatus): string {
   if (status === 'verified') return 'bg-success-soft text-success';
   if (status === 'partial') return 'bg-warning-soft text-warning';
+  // Same neutral/gray treatment as a per-record cancelled pill
+  // (statusPillClasses above) — deliberately not the danger-red used for
+  // 'unverified', since a cancelled account isn't a pending problem.
+  if (status === 'cancelled') return 'bg-surface-2 text-muted-foreground';
   return 'bg-danger-soft text-danger';
 }
 
@@ -435,10 +516,30 @@ function CashRecordRow({
   // defensive, correctness-first guard rather than relying on that
   // invariant holding forever.
   const sweepAwaitingSessionClose = call.callType === 'cash_tip_sweep' && call.sessionStatus !== 'closed';
+  // Dimming non-open rows only makes sense where it differentiates them
+  // from a real open one still sitting in the same account/topic sub-
+  // table (the open-accounts section, where onCancel is passed — same
+  // onCancel-presence check already used above/below for the action
+  // column). The history section's own call site never passes onCancel
+  // because EVERY record there is already resolved/cancelled by
+  // definition — dimming there greyed out every row with nothing left to
+  // contrast against, just washing out otherwise-legible content
+  // (including the red cancellation-reason text) for no visual payoff.
+  const dimRow = !!onCancel && call.status !== 'open';
   return (
-    <tr className={`border-b border-border last:border-b-0 ${call.status !== 'open' ? 'opacity-60' : ''}`}>
+    <tr className={`border-b border-border last:border-b-0 ${dimRow ? 'opacity-60' : ''}`}>
       <td className="whitespace-nowrap px-3 py-2 text-sm font-bold text-ink">{topicLabel}</td>
-      <td className="min-w-0 px-3 py-2">{call.reason && <span className="text-xs text-muted-foreground">{call.reason}</span>}</td>
+      <td className="min-w-0 px-3 py-2">
+        {call.reason && <div className="text-xs text-muted-foreground">{call.reason}</div>}
+        {/* Cancellation reason (2026-12-27, real bug, live report) — the
+            row's own status pill already said "בוטלה" correctly, but
+            nothing anywhere showed WHY. cancellation_note is only ever set
+            by cancel-cash-payment-request/index.ts (the diner's own typed
+            reason, wrapped in a fixed explanatory prefix); cancel-waiter-
+            call/index.ts's own staff-side cancel path never writes it, so
+            this is simply absent for a staff-cancelled record. */}
+        {call.status === 'cancelled' && call.cancellationNote && <div className="mt-1 text-xs text-danger">{call.cancellationNote}</div>}
+      </td>
       <td className="whitespace-nowrap px-3 py-2 text-xs text-muted-foreground">{formatElapsed(call.createdAt, t)}</td>
       <td className="px-3 py-2 text-sm">
         <AmountCell amount={call.generalAmount} />

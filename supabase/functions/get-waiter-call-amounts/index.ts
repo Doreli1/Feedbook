@@ -67,6 +67,21 @@ function errorResponse(code: string, message: string, status: number) {
   return jsonResponse({ error: { code, message } }, status);
 }
 
+// Mirrors confirm-cash-payment's own roundTipAmount exactly (2026-12-27 fix
+// — this preview used to do a plain Math.round, which rounds an exact
+// half-shekel UP (e.g. 5% of ₪150 = ₪7.5 shown here as ₪8) while the real
+// settlement functions (confirm-cash-payment/confirm-card-payment) keep an
+// exact half-shekel as-is. That mismatch meant this preview — the figure
+// ServiceScreen's table AND CashVerificationModal both show the waiter as
+// the amount to collect/verify against — disagreed with what the app
+// itself showed the diner and with what the server actually verifies
+// against, found live (2026-12-27): a real ₪150 bill, 5% tip, showed ₪8
+// here but ₪7.5 everywhere else.
+function roundTipAmount(raw: number): number {
+  const cents = Math.round(raw * 100);
+  return cents % 100 === 50 ? cents / 100 : Math.round(raw);
+}
+
 interface CallAmounts {
   generalAmount: number;
   tipAmount: number;
@@ -77,6 +92,69 @@ interface CallAmounts {
   // ever lets a staff member read THEIR OWN row, so any other colleague's
   // name would silently come back null for every other viewer.
   resolvedByName: string | null;
+  // Real bug, live report (2026-12-28, account #106674, "Dor paying in
+  // full for Uri"): ServiceScreen.tsx's own dinerCountForCall hardcoded a
+  // cash_payment call to always settle exactly 1 diner ("DB constraint:
+  // cash_payment_participant_id is never null") — true of the call's own
+  // FILING, but wrong the moment account_split_mode is 'full': one such
+  // call settles the whole billed-to group (every dependent too), not just
+  // the filer. Only ever meaningful for a cash_payment call — left at 0
+  // for cash_tip_sweep below, which ServiceScreen.tsx already counts
+  // correctly itself from the call's own cash_tip_sweep_payment_ids.
+  dinerCount: number;
+  // Real follow-up to dinerCount above (2026-12-28, explicit user request
+  // — "איך צוות המסעדה יכול לוודא שהתשלום כולל גם את החלק של אורי?"): a
+  // bare count doesn't let staff actually VERIFY who's covered — the
+  // mobile app's own free-text reason line is the only place that ever
+  // said anything, and a waiter confirming payment through
+  // CashVerificationModal never saw it at all. One entry per diner this
+  // specific call settles (same "whole group under full, just the filer
+  // under even" set as dinerCount above), name + personal-account display
+  // mirroring confirm-cash-payment's own firstName/personalAccountDisplay
+  // notification block exactly. Empty for cash_tip_sweep — a consolidated
+  // multi-diner figure with no single settlement list to show here.
+  diners: { displayName: string; personalAccountDisplay: string }[];
+  // Real bug, live report (2026-12-28, account #106674, 6 identical "טופלה"
+  // rows all reading 128/8/120₪, parent row summed to 768/48/720 and
+  // "12/12" diners): confirm-cash-payment's own ALREADY_PAID guard already
+  // stops a diner being charged twice for real — a duplicate cash_payment
+  // call filed after the account is already settled gets auto-resolved
+  // with NO new payment, not a real second charge. But this RESOLVED
+  // branch below looks up "any paid cash share for this participant in
+  // this session", with nothing tying a specific call to the specific
+  // payment that actually resolved it — so every one of those stale
+  // duplicate resolved calls independently finds and reports the SAME one
+  // real payment's amounts. ServiceScreen.tsx's groupCashCallsByAccount
+  // then sums across every resolved call in the account's history,
+  // multiply-counting one real payment N times. null for a still-open
+  // cash_payment call (no payment exists yet) and for cash_tip_sweep
+  // (never duplicated this way — each sweep is its own distinct
+  // consolidated collection, not a per-account repeatable declaration).
+  // Lets the caller dedupe: count each distinct real payment_id once.
+  paymentId: string | null;
+}
+
+async function dinersForParticipantIds(
+  admin: ReturnType<typeof createClient>,
+  participantIds: string[],
+): Promise<{ displayName: string; personalAccountDisplay: string }[]> {
+  if (participantIds.length === 0) return [];
+  const { data: memberRows } = await admin
+    .from("session_participants")
+    .select("user_id, sub_account_number, bar_ticket_number")
+    .in("id", participantIds);
+  const userIds = Array.from(new Set((memberRows ?? []).map((m) => m.user_id).filter((id): id is string => id !== null)));
+  const displayNameByUserId = new Map<string, string>();
+  if (userIds.length > 0) {
+    const { data: profileRows } = await admin.from("user_profiles").select("user_id, display_name").in("user_id", userIds);
+    for (const p of profileRows ?? []) {
+      if (p.display_name) displayNameByUserId.set(p.user_id, p.display_name);
+    }
+  }
+  return (memberRows ?? []).map((m) => ({
+    displayName: (m.user_id ? displayNameByUserId.get(m.user_id) : null)?.trim() || "אורח",
+    personalAccountDisplay: m.bar_ticket_number != null ? String(m.bar_ticket_number).padStart(4, "0") : (m.sub_account_number ?? "—"),
+  }));
 }
 
 Deno.serve(async (req) => {
@@ -129,7 +207,7 @@ Deno.serve(async (req) => {
   const { data: calls, error: callsError } = await admin
     .from("waiter_calls")
     .select(
-      "id, status, call_type, session_id, cash_payment_participant_id, cash_tip_percent, cash_tip_amount, cash_tip_sweep_amount, resolved_by, table_sessions!inner(restaurant_id)",
+      "id, status, call_type, session_id, cash_payment_participant_id, cash_tip_percent, cash_tip_amount, cash_tip_sweep_amount, resolved_by, created_at, table_sessions!inner(restaurant_id)",
     )
     .in("call_type", ["cash_payment", "cash_tip_sweep"])
     .eq("table_sessions.restaurant_id", restaurantId);
@@ -161,7 +239,7 @@ Deno.serve(async (req) => {
     // call (below), nothing can change it before or after it's resolved,
     // so there's no separate resolved/open branch needed here at all.
     if (call.call_type === "cash_tip_sweep") {
-      amounts[call.id] = { generalAmount: 0, tipAmount: Number(call.cash_tip_sweep_amount), resolvedByName };
+      amounts[call.id] = { generalAmount: 0, tipAmount: Number(call.cash_tip_sweep_amount), resolvedByName, dinerCount: 0, diners: [], paymentId: null };
       continue;
     }
     if (call.status === "resolved") {
@@ -179,11 +257,30 @@ Deno.serve(async (req) => {
       if (!anchorShare) continue;
       const { data: groupShares } = await admin
         .from("payment_participant_shares")
-        .select("amount_due, tip_amount")
+        .select("amount_paid, tip_amount, participant_id")
         .eq("payment_id", anchorShare.payment_id);
-      const generalAmount = (groupShares ?? []).reduce((sum, s) => sum + Number(s.amount_due), 0);
+      // Real bug, live report (2026-12-28, account #106674: two diners,
+      // one glass of wine each at ₪40 = ₪80 real total, showed ₪120).
+      // confirm-cash-payment's own shareRows (its own comment, 'full' split
+      // mode): the PAYING anchor's row gets amount_due = amount_paid =
+      // combinedSubtotal (the whole group's real total, ₪80 here) — but
+      // every OTHER member's row gets amount_due = their OWN individual
+      // order cost (₪40, for THEIR OWN account-breakdown bookkeeping, e.g.
+      // the Accounts module's own per-diner view) while amount_paid stays
+      // 0 (they personally paid nothing — the anchor covered it). Summing
+      // amount_due across the group double-counts: the anchor's number
+      // already includes every dependent's own share. amount_paid is the
+      // one column that's only ever non-zero for whoever actually paid,
+      // so summing IT gives the real collected total exactly once — same
+      // reasoning tip_amount already followed correctly (only the anchor's
+      // tip_amount is ever non-zero under 'full' mode).
+      const generalAmount = (groupShares ?? []).reduce((sum, s) => sum + Number(s.amount_paid), 0);
       const tipAmount = (groupShares ?? []).reduce((sum, s) => sum + Number(s.tip_amount ?? 0), 0);
-      amounts[call.id] = { generalAmount, tipAmount, resolvedByName };
+      // The real, final count of diners this payment actually settled —
+      // one payment_participant_shares row per diner, so its length is
+      // exact, never recomputed from split mode after the fact.
+      const diners = await dinersForParticipantIds(admin, (groupShares ?? []).map((s) => s.participant_id));
+      amounts[call.id] = { generalAmount, tipAmount, resolvedByName, dinerCount: (groupShares ?? []).length, diners, paymentId: anchorShare.payment_id };
       continue;
     }
 
@@ -207,12 +304,34 @@ Deno.serve(async (req) => {
       ownerSplitMode = ownerRow?.account_split_mode === "full" ? "full" : "even";
     }
 
+    // Real bug, live report (2026-12-28, account #106674): a CANCELLED
+    // call's own "live preview" used to pull in whoever is CURRENTLY
+    // billed_to realOwnerId, with no regard for when this call was
+    // actually filed — so 5 real, genuinely cancelled cash_payment calls
+    // (declared hours apart, each at its own tip%) all showed today's
+    // combined ₪80 (Dor's own glass + Uri's), even though 4 of the 5
+    // predate Uri even JOINING the table (session_participants.joined_at)
+    // by hours, and the 5th predates Uri specifically being billed to Dor.
+    // There's no "linked_at" history to replay exactly, but joined_at is a
+    // hard lower bound — a participant who joined AFTER this call was
+    // filed cannot possibly have been part of the group it was requesting
+    // payment for. Filters group members (and the owner) down to whoever
+    // had already joined by call.created_at — a no-op for any genuinely
+    // still-open call (every current member necessarily already joined
+    // before "now"), and exactly what fixes this live bug for a
+    // cancelled/stale historical one.
+    const { data: ownerJoinRow } = await admin.from("session_participants").select("joined_at").eq("id", realOwnerId).maybeSingle();
+    const ownerAlreadyJoined = !!ownerJoinRow && ownerJoinRow.joined_at <= call.created_at;
     const { data: groupMembers } = await admin
       .from("session_participants")
-      .select("id")
+      .select("id, joined_at")
       .eq("session_id", call.session_id)
       .eq("billed_to_participant_id", realOwnerId);
-    const memberIds: string[] = [realOwnerId, ...((groupMembers ?? []).map((m: { id: string }) => m.id))];
+    const memberIds: string[] = [
+      ...(ownerAlreadyJoined ? [realOwnerId] : []),
+      ...((groupMembers ?? []).filter((m: { joined_at: string }) => m.joined_at <= call.created_at).map((m: { id: string }) => m.id)),
+    ];
+    if (memberIds.length === 0) continue;
 
     let combinedPoolable = 0;
     let combinedLocked = 0;
@@ -246,8 +365,16 @@ Deno.serve(async (req) => {
     const tipPercent = typeof call.cash_tip_percent === "number" ? call.cash_tip_percent : null;
     const flatTipAmount = typeof call.cash_tip_amount === "number" ? call.cash_tip_amount : 0;
     const tipAmount =
-      tipPercent !== null ? Math.round(generalAmount * (tipPercent / 100)) : ownerSplitMode === "full" ? flatTipAmount : flatTipAmount / memberIds.length;
-    amounts[call.id] = { generalAmount, tipAmount, resolvedByName };
+      tipPercent !== null ? roundTipAmount(generalAmount * (tipPercent / 100)) : ownerSplitMode === "full" ? flatTipAmount : flatTipAmount / memberIds.length;
+    // Mirrors confirm-cash-payment's own settleTargetMembers exactly: under
+    // 'full' this one call settles the whole group once confirmed; under
+    // 'even' each member always files their own separate call, so this
+    // specific one only ever settles its own anchor (1), never the group's
+    // memberIds.length (which is the group's SIZE, not what THIS call
+    // settles).
+    const dinerCount = ownerSplitMode === "full" ? memberIds.length : 1;
+    const diners = await dinersForParticipantIds(admin, ownerSplitMode === "full" ? memberIds : [call.cash_payment_participant_id]);
+    amounts[call.id] = { generalAmount, tipAmount, resolvedByName, dinerCount, diners, paymentId: null };
   }
 
   return jsonResponse({ amounts }, 200);

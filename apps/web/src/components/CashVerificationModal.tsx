@@ -4,7 +4,7 @@ import { extractEdgeFunctionErrorCode } from '../lib/edgeFunctionError';
 import { useI18n } from '../lib/i18n';
 import type { TranslationKey } from '../lib/translations';
 import { formatPrice } from '../lib/formatPrice';
-import { CloseIcon } from './Icons';
+import { CloseIcon, UsersIcon } from './Icons';
 import type { KitchenWaiterCall } from '../lib/useWaiterCalls';
 
 interface Props {
@@ -201,8 +201,19 @@ export function CashVerificationModal({
     }
   }
 
+  // A bill mismatch is still a hard block (2026-12-27, unchanged design
+  // decision — see confirm-cash-payment's own comment): the diner is
+  // genuinely held at the table until the real charge is settled. A tip
+  // mismatch (here, or the sweep's own single amount below) is NOT a
+  // block, on either side — confirm-cash-payment/confirm-cash-tip-sweep
+  // both already finalize using whatever was actually counted and record
+  // a cash_discrepancy_reports row for later review; this modal used to
+  // disable the button on ANY mismatch, bill or tip, which meant a waiter
+  // who entered the true counted tip simply had no way to submit at all —
+  // the one and only way to "report" a tip discrepancy is to just submit
+  // the real count, exactly as entered below.
   async function handleConfirm() {
-    if (!declarationId || (isSweep ? sweepMismatch : billMismatch || tipMismatch)) return;
+    if (!declarationId || (isSweep ? false : billMismatch)) return;
     setErrorKey(null);
     setConfirming(true);
     try {
@@ -322,6 +333,30 @@ export function CashVerificationModal({
             </div>
             {reusedVerification && <p className="text-xs text-muted-foreground">{t('cashVerificationReusedNote')}</p>}
 
+            {/* Diner-identity transparency (2026-12-28, explicit user
+                request — account #106674: "Dor paying in full for Uri",
+                staff had no way to see Uri was covered at all). Mirrors
+                get-waiter-call-amounts/index.ts's own diners field — same
+                set dinerCount counts, just shown by name here instead of a
+                bare number. Empty for cash_tip_sweep (isSweep), which has
+                no single settlement list to show. */}
+            {!isSweep && call.cashPaymentDiners && call.cashPaymentDiners.length > 0 && (
+              <div className="space-y-1.5 rounded border border-accent/30 bg-accent/5 px-3 py-2">
+                <div className="flex items-center gap-1.5 text-xs font-medium text-accent">
+                  <UsersIcon className="h-3.5 w-3.5" />
+                  <span>{t('cashVerificationDinersLabel').replace('{count}', String(call.cashPaymentDiners.length))}</span>
+                </div>
+                <ul className="space-y-0.5">
+                  {call.cashPaymentDiners.map((diner, i) => (
+                    <li key={i} className="flex items-center justify-between text-sm text-ink">
+                      <span>{diner.displayName}</span>
+                      <span className="tabular-nums text-muted-foreground">#{diner.personalAccountDisplay}</span>
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            )}
+
             {isSweep ? (
               <div className="space-y-2">
                 <div className="flex items-center justify-between">
@@ -419,19 +454,20 @@ export function CashVerificationModal({
               </>
             )}
 
-            {isSweep
-              ? sweepMismatch &&
-                (sweepCoinsInput !== '' || sweepBillsInput !== '') && <p className="text-xs text-danger">{t('cashVerificationMismatchError')}</p>
-              : (billMismatch || tipMismatch) &&
-                (billCoinsInput !== '' || billBillsInput !== '' || tipCoinsInput !== '' || tipBillsInput !== '') && (
-                  <p className="text-xs text-danger">{t('cashVerificationMismatchError')}</p>
-                )}
+            {isSweep ? (
+              sweepMismatch && (sweepCoinsInput !== '' || sweepBillsInput !== '') && <p className="text-xs text-warning">{t('cashVerificationTipMismatchNotice')}</p>
+            ) : (
+              <>
+                {billMismatch && (billCoinsInput !== '' || billBillsInput !== '') && <p className="text-xs text-danger">{t('cashVerificationMismatchError')}</p>}
+                {tipMismatch && (tipCoinsInput !== '' || tipBillsInput !== '') && <p className="text-xs text-warning">{t('cashVerificationTipMismatchNotice')}</p>}
+              </>
+            )}
 
             <div className="flex gap-2">
               <button
                 type="button"
                 onClick={() => void handleConfirm()}
-                disabled={confirming || (isSweep ? sweepMismatch : billMismatch || tipMismatch)}
+                disabled={confirming || (isSweep ? false : billMismatch)}
                 className="flex-1 rounded bg-accent py-2 text-sm font-medium text-white hover:bg-accent-hover disabled:bg-border disabled:text-muted-foreground"
               >
                 {confirming ? t('cashVerificationConfirming') : t('cashVerificationConfirmAction')}

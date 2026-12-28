@@ -980,6 +980,23 @@ export function BillSummaryModal({
   const [closing, setClosing] = useState(false);
   const [closeFailedMessage, setCloseFailedMessage] = useState<string | null>(null);
   const [closeDoneOpen, setCloseDoneOpen] = useState(false);
+  // Real feature (2026-12-27, explicit user request): neither payment path
+  // used to surface the receipt_number confirm-card-payment/confirm-cash-
+  // payment already compute and return — thrown away client-side on both
+  // paths. Shown now in the closeDoneOpen modal below, alongside a real
+  // link to /order-history (same destination + copy, reviewInviteLink, as
+  // the mail-icon's own existing "write a review" link for this exact
+  // payment_completed notification — see AppHeader.tsx's own comment).
+  const [paymentReceiptNumber, setPaymentReceiptNumber] = useState<string | null>(null);
+  // Cash-payment confirmation procedure (2026-12-27, explicit user request,
+  // live report): tapping "בצעו תשלום" with "מזומן" selected used to fire
+  // the waiter call immediately, with no explanation of what happens next.
+  // This is just the dedicated explain-first "are you sure" step — the
+  // actual pending-state lifecycle (waiting for a waiter to verify+confirm
+  // the cash) was globalized out of this screen into
+  // GlobalCashPaymentPendingListener.tsx (2026-12-28, see that file's own
+  // top comment for why).
+  const [cashConfirmOpen, setCashConfirmOpen] = useState(false);
 
   // Real bug found live (2026-11-26, third report): a dependent whose group
   // owner is covering the whole bill ("תשלום מלא עליי") must be able to
@@ -1012,7 +1029,13 @@ export function BillSummaryModal({
     void refreshParticipants();
   }
 
-  const { calling: cashCalling, called: cashCalled, error: cashError, handlePress: triggerCashWaiterCall, dismissCalled: dismissCashCalled, dismissError: dismissCashError } = useCallWaiter();
+  const {
+    calling: cashCalling,
+    error: cashError,
+    handlePress: triggerCashWaiterCall,
+    dismissCalled: dismissCashCalled,
+    dismissError: dismissCashError,
+  } = useCallWaiter();
 
   // The radio button itself is just a plain selection, nothing more
   // (2026-11-08, explicit correction — it used to fire the waiter call
@@ -1053,7 +1076,7 @@ export function BillSummaryModal({
     // size again. A CUSTOM typed amount has no percentage to send — it
     // stays the flat ₪ figure it always was, split server-side exactly as
     // before.
-    const { error } = await supabase.functions.invoke('confirm-card-payment', {
+    const { data, error } = await supabase.functions.invoke<{ receipt_number?: string }>('confirm-card-payment', {
       body: {
         session_id: sessionId,
         ...(tipMode === 'percent' ? { tip_percent: tipPercent ?? 0 } : { tip_amount: customTipMeetsMinimum ? customTipAmount : 0 }),
@@ -1088,6 +1111,7 @@ export function BillSummaryModal({
       setCloseFailedMessage(t('billSummaryCloseFailedMessage'));
       return;
     }
+    setPaymentReceiptNumber(data?.receipt_number ?? null);
     setCloseDoneOpen(true);
   }
 
@@ -1095,6 +1119,20 @@ export function BillSummaryModal({
     setCloseDoneOpen(false);
     clearTableSession();
     router.replace('/profile');
+  }
+
+  // The closeDoneOpen modal's own review-invite link (2026-12-27) — same
+  // destination + copy (reviewInviteLink) as the mail icon's existing
+  // "write a review" link for a payment_completed notification (see
+  // AppHeader.tsx's own comment); this is just a second, more immediate
+  // entry point to the exact same place, right when the payment itself
+  // completes instead of only later from a notification. Ends the visit
+  // exactly like handleCloseDone (same clearTableSession) — this diner's
+  // account really is settled either way, review or not.
+  function handleGoToReviewFromDone() {
+    setCloseDoneOpen(false);
+    clearTableSession();
+    router.replace('/order-history');
   }
 
   // "בצעו תשלום" (2026-11-08, explicit correction — this used to always
@@ -1129,26 +1167,11 @@ export function BillSummaryModal({
   // the WAITER's own confirm-cash-payment tap, not this one.
   async function handlePayButtonPress() {
     if (paymentMethod === 'cash') {
-      if (cashCalling) return;
-      const reason = [
-        t('billSummaryCashReasonSubject'),
-        `${t('accountStripGeneralLabel')} ${sessionAccountNumber ?? '—'}`,
-        `${t('accountStripPersonalLabel')} ${personalAccountDisplay}`,
-      ].join(' · ');
-      // Real gap found live (2026-12-15) — the diner's own tip choice used
-      // to exist only on this screen; confirm-cash-payment had nowhere to
-      // read it from by the time a waiter actually confirmed the payment,
-      // so it was silently dropped (hardcoded to 0 — see that function's
-      // own former comment). Threaded through now exactly like
-      // handleCloseAccount's own card-payment body below: a PERCENT chip
-      // sends the percentage itself, a CUSTOM typed amount sends the flat
-      // ₪ figure (0 if it never cleared the 5% floor — same rule as the
-      // card path).
-      void triggerCashWaiterCall({
-        reason,
-        callType: 'cash_payment',
-        ...(tipMode === 'percent' ? { tipPercent: tipPercent ?? 0 } : { tipAmount: customTipMeetsMinimum ? customTipAmount : 0 }),
-      });
+      // Real feature (2026-12-27, explicit user request, live report): used
+      // to fire the waiter call straight from this tap — now opens the
+      // explain-first dialog instead (see handleConfirmCashPaymentDialog
+      // below for the actual trigger).
+      setCashConfirmOpen(true);
       return;
     }
     const [hasHardware, isEnrolled] = await Promise.all([LocalAuthentication.hasHardwareAsync(), LocalAuthentication.isEnrolledAsync()]);
@@ -1158,6 +1181,70 @@ export function BillSummaryModal({
     }
     void handleCloseAccount();
   }
+
+  // "אישור" on the new cash-payment explain dialog (2026-12-27) — the real
+  // trigger moved here from handlePayButtonPress's own cash branch, body
+  // otherwise unchanged. This diner's account isn't settled by this call
+  // itself (only the WAITER's own later confirm-cash-payment tap does that,
+  // same as before) — suppressGlobalPaidNotice=true keeps GlobalBillingLink
+  // Listener's generic "paid by friend" modal from reacting to that
+  // transition later. Globalized (2026-12-28) — the pending state itself
+  // (timeline, cancel, completion) is no longer local to this screen; see
+  // GlobalCashPaymentPendingListener.tsx's own top comment for why. That
+  // listener discovers this exact call on its own via realtime, scoped to
+  // the whole billing group — nothing further needs to happen here once the
+  // call below succeeds.
+  function handleConfirmCashPaymentDialog() {
+    setCashConfirmOpen(false);
+    if (cashCalling) return;
+    setSuppressGlobalPaidNotice(true);
+    const reasonParts = [
+      t('billSummaryCashReasonSubject'),
+      `${t('accountStripGeneralLabel')} ${sessionAccountNumber ?? '—'}`,
+      `${t('accountStripPersonalLabel')} ${personalAccountDisplay}`,
+    ];
+    // Real bug, live report (2026-12-28, account #106674, "Dor paying in
+    // full for Uri") — this reason string used to say nothing about who
+    // else a 'full'-split request covers, so ServiceScreen.tsx's details
+    // column read as an ordinary single-diner request with no hint it
+    // actually clears every linked diner too, not just the filer.
+    // effectiveSplitMode/groupMembers mirror confirm-cash-payment's own
+    // settleTargetMembers exactly (splitMode==='full' ? allMembers : [self]),
+    // so this only ever appends when the real settlement is about to cover
+    // more than just this one filer.
+    if (effectiveSplitMode === 'full' && groupMembers.length > 0) {
+      reasonParts.push(t('billSummaryCashReasonCoversGroup').replace('{names}', groupMembers.map((m) => m.displayName).join(', ')));
+    }
+    const reason = reasonParts.join(' · ');
+    // Real gap found live (2026-12-15) — the diner's own tip choice used
+    // to exist only on this screen; confirm-cash-payment had nowhere to
+    // read it from by the time a waiter actually confirmed the payment,
+    // so it was silently dropped (hardcoded to 0 — see that function's
+    // own former comment). Threaded through now exactly like
+    // handleCloseAccount's own card-payment body below: a PERCENT chip
+    // sends the percentage itself, a CUSTOM typed amount sends the flat
+    // ₪ figure (0 if it never cleared the 5% floor — same rule as the
+    // card path).
+    void triggerCashWaiterCall({
+      reason,
+      callType: 'cash_payment',
+      ...(tipMode === 'percent' ? { tipPercent: tipPercent ?? 0 } : { tipAmount: customTipMeetsMinimum ? customTipAmount : 0 }),
+    });
+  }
+
+  // Rolls suppressGlobalPaidNotice back on a genuine failure of the
+  // call-waiter request itself (2026-12-27) — e.g. a network error. Nothing
+  // was ever actually left_at for this diner in that case, so there's
+  // nothing for GlobalBillingLinkListener to (incorrectly) stay suppressed
+  // for. (CASH_PAYMENT_ALREADY_PENDING — see useCallWaiter's own comment —
+  // still sets `called`, never `error`, so it's NOT handled here;
+  // suppressGlobalPaidNotice staying true is actually correct for it, since
+  // there really is a real request already in flight for this account
+  // either way, from an earlier tap.)
+  useEffect(() => {
+    if (!cashError) return;
+    setSuppressGlobalPaidNotice(false);
+  }, [cashError, setSuppressGlobalPaidNotice]);
 
   // Fixed, app-wide range — 0% through 25% in steps of 5 (2026-11-10,
   // explicit request, replacing the restaurant-configured floor this used
@@ -1206,7 +1293,15 @@ export function BillSummaryModal({
   }, [tipGivenInCash]);
 
   return (
-    <Modal visible transparent statusBarTranslucent navigationBarTranslucent animationType="slide" onRequestClose={dismiss}>
+    <>
+    <Modal
+      visible
+      transparent
+      statusBarTranslucent
+      navigationBarTranslucent
+      animationType="slide"
+      onRequestClose={dismiss}
+    >
     <View className="flex-1" style={{ backgroundColor: colors.background }}>
       <AppHeader
         insideModal
@@ -2217,6 +2312,11 @@ export function BillSummaryModal({
                 own real payment-completed notification (see
                 confirm-card-payment/index.ts's own comment). */}
             <Text className="mb-5 text-center text-sm leading-5 text-[#6E6A61]">{t('billSummaryPaymentDoneMessage')}</Text>
+            {paymentReceiptNumber && (
+              <Text className="mb-4 text-center text-sm font-semibold text-[#1B2430]">
+                {t('billSummaryReceiptNumberLabel')} {paymentReceiptNumber}
+              </Text>
+            )}
             {/* Dedicated "אישור" label (2026-12-21, explicit user request),
                 not the shared `gotIt` ("הבנתי") every other modal in this app
                 uses — this is the one real payment-confirmation moment on
@@ -2224,6 +2324,9 @@ export function BillSummaryModal({
                 button here is untouched. */}
             <Pressable onPress={handleCloseDone} className="w-full items-center rounded-lg py-3" style={{ backgroundColor: colors.royalBlue }}>
               <Text className="font-semibold text-white">{t('billSummaryPaymentDoneConfirmButton')}</Text>
+            </Pressable>
+            <Pressable onPress={handleGoToReviewFromDone} className="mt-3 items-center py-1">
+              <Text className="text-sm font-semibold" style={{ color: colors.royalBlue }}>{t('reviewInviteLink')}</Text>
             </Pressable>
           </View>
         </View>
@@ -2458,23 +2561,30 @@ export function BillSummaryModal({
         </View>
       </Modal>
 
-      {/* The account isn't actually closed yet at this point (only staff
-          confirming the cash payment settles it — see
-          handlePayButtonPress's own comment), so dismissing this just goes
-          back to the account screen rather than clearing the session the
-          way handleCloseDone does for the card path. */}
-      <CallWaiterModals
-        called={cashCalled}
-        error={cashError}
-        onDismissCalled={() => {
-          dismissCashCalled();
-          dismiss();
-        }}
-        onDismissError={dismissCashError}
-        t={t}
+      {/* The generic "call sent" success modal no longer applies here
+          (2026-12-27) — the moment the call succeeds,
+          GlobalCashPaymentPendingListener's own pending Modal already tells
+          the diner their payment is being processed, so `called` never
+          surfaces visibly. The error modal stays real: a genuine
+          call-waiter failure (not CASH_PAYMENT_ALREADY_PENDING, which
+          useCallWaiter treats as a soft success) still needs to be shown,
+          and the cashError rollback effect above already resets
+          suppressGlobalPaidNotice for that case. */}
+      <CallWaiterModals called={false} error={cashError} onDismissCalled={dismissCashCalled} onDismissError={dismissCashError} t={t} />
+
+      <ConfirmModal
+        visible={cashConfirmOpen}
+        title={t('billSummaryCashConfirmTitle')}
+        message={t('billSummaryCashConfirmMessage')}
+        cancelLabel={t('back')}
+        confirmLabel={t('continueLabel')}
+        onCancel={() => setCashConfirmOpen(false)}
+        onConfirm={() => void handleConfirmCashPaymentDialog()}
       />
     </View>
     </Modal>
+
+    </>
   );
 }
 

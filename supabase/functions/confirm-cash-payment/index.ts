@@ -284,6 +284,128 @@ async function createCashTipSweepCallIfNeeded(
   }
 }
 
+interface DiscrepancySnapshot {
+  restaurantId: string;
+  sessionId: string;
+  waiterCallId: string;
+  generalAccountNumber: string;
+  personalAccountNumber: string;
+  dinerName: string;
+  declaringStaffName: string;
+}
+
+// Cash-declaration discrepancy reporting (2026-12-27, explicit user
+// request) — see 20261227100000_cash_discrepancy_reports.sql's own
+// comment for the full story. Every display field is snapshotted here at
+// write time (same convention this function's own diner-notification
+// block already uses for firstName/personalAccountDisplay below), so the
+// control screen never needs to join staff/user_profiles at read time.
+async function buildDiscrepancySnapshot(
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  admin: any,
+  restaurantId: string,
+  sessionId: string,
+  waiterCallId: string,
+  generalAccountNumber: string,
+  anchorParticipant: GroupMember,
+  verifiedStaffId: string,
+): Promise<DiscrepancySnapshot> {
+  let dinerName = "אורח";
+  if (anchorParticipant.user_id) {
+    const { data: profile } = await admin.from("user_profiles").select("display_name").eq("user_id", anchorParticipant.user_id).maybeSingle();
+    dinerName = (profile?.display_name ?? "").trim() || "אורח";
+  }
+  const personalAccountNumber =
+    anchorParticipant.bar_ticket_number != null ? String(anchorParticipant.bar_ticket_number).padStart(4, "0") : (anchorParticipant.sub_account_number ?? "");
+  const { data: staffRow } = await admin.from("staff").select("first_name, last_name").eq("id", verifiedStaffId).maybeSingle();
+  const declaringStaffName = [staffRow?.first_name, staffRow?.last_name].filter(Boolean).join(" ") || "לא ידוע";
+  return { restaurantId, sessionId, waiterCallId, generalAccountNumber, personalAccountNumber, dinerName, declaringStaffName };
+}
+
+function formatAmount(amount: number): string {
+  return amount.toFixed(2);
+}
+
+// Tip-only mismatch (2026-12-27, explicit user decision: not critical —
+// unlike a bill mismatch, this never blocks finalization, see the main
+// handler's own comment). A single INSERT is correct here, never an
+// upsert: once this runs, the payment finalizes immediately on the same
+// request, so there's no retry window that could create a duplicate the
+// way a blocked bill mismatch's own declaration_id can be resubmitted.
+async function recordTipDiscrepancy(
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  admin: any,
+  snapshot: DiscrepancySnapshot,
+  declaredAmount: number,
+  actualAmount: number,
+): Promise<void> {
+  const details = `הפרש של ₪${formatAmount(Math.abs(actualAmount - declaredAmount))} בין הטיפ המוצהר (₪${formatAmount(declaredAmount)}) לסכום שנספר בפועל (₪${formatAmount(actualAmount)})`;
+  const { error } = await admin.from("cash_discrepancy_reports").insert({
+    restaurant_id: snapshot.restaurantId,
+    session_id: snapshot.sessionId,
+    waiter_call_id: snapshot.waiterCallId,
+    category: "tip",
+    subject: "אי-התאמת טיפ במזומן",
+    details,
+    declared_amount: declaredAmount,
+    actual_amount: actualAmount,
+    declaring_staff_name: snapshot.declaringStaffName,
+    general_account_number: snapshot.generalAccountNumber,
+    personal_account_number: snapshot.personalAccountNumber,
+    diner_name: snapshot.dinerName,
+  });
+  if (error) {
+    console.error("confirm-cash-payment: failed to record tip discrepancy report", error);
+  }
+}
+
+// Bill mismatch (critical case, explicit user decision: finalization
+// still blocks below, unchanged) — the SAME declaration_id can be
+// resubmitted without a new OTP cycle (finalized_at is only set on
+// success), so a waiter correcting a typo across several attempts must
+// update the one open report for this call, never insert a duplicate per
+// attempt.
+async function recordOrUpdateBillDiscrepancy(
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  admin: any,
+  snapshot: DiscrepancySnapshot,
+  declaredAmount: number,
+  actualAmount: number,
+): Promise<void> {
+  const details = `הפרש של ₪${formatAmount(Math.abs(actualAmount - declaredAmount))} בין הסכום המוצהר (₪${formatAmount(declaredAmount)}) לסכום שנספר בפועל (₪${formatAmount(actualAmount)})`;
+  const { data: existing } = await admin
+    .from("cash_discrepancy_reports")
+    .select("id")
+    .eq("waiter_call_id", snapshot.waiterCallId)
+    .eq("category", "bill")
+    .eq("status", "open")
+    .maybeSingle();
+  if (existing) {
+    const { error } = await admin.from("cash_discrepancy_reports").update({ actual_amount: actualAmount, details }).eq("id", existing.id);
+    if (error) {
+      console.error("confirm-cash-payment: failed to update bill discrepancy report", error);
+    }
+    return;
+  }
+  const { error } = await admin.from("cash_discrepancy_reports").insert({
+    restaurant_id: snapshot.restaurantId,
+    session_id: snapshot.sessionId,
+    waiter_call_id: snapshot.waiterCallId,
+    category: "bill",
+    subject: "אי-התאמת תשלום על החשבון",
+    details,
+    declared_amount: declaredAmount,
+    actual_amount: actualAmount,
+    declaring_staff_name: snapshot.declaringStaffName,
+    general_account_number: snapshot.generalAccountNumber,
+    personal_account_number: snapshot.personalAccountNumber,
+    diner_name: snapshot.dinerName,
+  });
+  if (error) {
+    console.error("confirm-cash-payment: failed to record bill discrepancy report", error);
+  }
+}
+
 Deno.serve(async (req) => {
   if (req.method === "OPTIONS") {
     return new Response(null, { headers: CORS_HEADERS });
@@ -355,14 +477,19 @@ Deno.serve(async (req) => {
   const { data: call, error: callError } = await admin
     .from("waiter_calls")
     .select(
-      "id, status, call_type, cash_payment_participant_id, cash_tip_percent, cash_tip_amount, session_id, table_sessions!inner(restaurant_id, table_id, tables(table_type))",
+      "id, status, call_type, cash_payment_participant_id, cash_tip_percent, cash_tip_amount, session_id, table_sessions!inner(restaurant_id, table_id, session_account_number, tables(table_type))",
     )
     .eq("id", waiterCallId)
     .maybeSingle();
   if (callError || !call) {
     return errorResponse("NOT_FOUND", "Waiter call not found", 404);
   }
-  const callSession = call.table_sessions as unknown as { restaurant_id: string; table_id: string; tables: { table_type: string | null } | null };
+  const callSession = call.table_sessions as unknown as {
+    restaurant_id: string;
+    table_id: string;
+    session_account_number: string;
+    tables: { table_type: string | null } | null;
+  };
   const restaurantId = callSession.restaurant_id;
   const isBarSession = callSession.tables?.table_type === "bar";
 
@@ -576,7 +703,7 @@ Deno.serve(async (req) => {
   // cash, not that what they counted matches reality.
   const { data: declaration, error: declarationError } = await admin
     .from("cash_payment_declarations")
-    .select("id, waiter_call_id, verified_at, finalized_at")
+    .select("id, waiter_call_id, verified_at, finalized_at, verified_staff_id")
     .eq("id", declarationId)
     .maybeSingle();
   if (declarationError || !declaration) {
@@ -599,11 +726,45 @@ Deno.serve(async (req) => {
   // call only ever settles callAnchorParticipant's own slice, so the cash
   // physically counted for it must match just that slice, not the group.
   const AMOUNT_EPSILON = 0.005;
-  if (Math.abs(billCoinsAmount + billBillsAmount - settleAmountDue) > AMOUNT_EPSILON) {
+  const billActualTotal = billCoinsAmount + billBillsAmount;
+  const tipActualTotal = tipCoinsAmount + tipBillsAmount;
+  const billMismatch = Math.abs(billActualTotal - settleAmountDue) > AMOUNT_EPSILON;
+  const tipMismatch = Math.abs(tipActualTotal - settleTipAmount) > AMOUNT_EPSILON;
+
+  // Cash-declaration discrepancy reporting (2026-12-27, explicit user
+  // decision) — not every mismatch is equally serious. A bill mismatch is
+  // critical (real revenue, not a tip) and still blocks below, exactly as
+  // before. A tip-only mismatch is not critical and no longer blocks —
+  // the real counted amount (tipActualTotal) is used instead of
+  // settleTipAmount from here on. Both categories are always reported,
+  // whichever path they take.
+  if (billMismatch || tipMismatch) {
+    const snapshot = await buildDiscrepancySnapshot(
+      admin,
+      restaurantId,
+      call.session_id,
+      waiterCallId,
+      callSession.session_account_number,
+      callAnchorParticipant,
+      declaration.verified_staff_id,
+    );
+    if (billMismatch) {
+      await recordOrUpdateBillDiscrepancy(admin, snapshot, settleAmountDue, billActualTotal);
+    }
+    if (tipMismatch) {
+      await recordTipDiscrepancy(admin, snapshot, settleTipAmount, tipActualTotal);
+    }
+  }
+  if (billMismatch) {
     return errorResponse("DECLARATION_AMOUNT_MISMATCH", "Coins + notes for the bill do not add up to the real amount due", 409);
   }
-  if (Math.abs(tipCoinsAmount + tipBillsAmount - settleTipAmount) > AMOUNT_EPSILON) {
-    return errorResponse("DECLARATION_AMOUNT_MISMATCH", "Coins + notes for the tip do not add up to the real tip amount", 409);
+  const finalTipAmount = tipMismatch ? tipActualTotal : settleTipAmount;
+  if (tipMismatch) {
+    // Feeds straight into shareRows below (built from this same map) —
+    // callAnchorParticipant.id is always the one non-zero entry
+    // settleTipAmount itself was derived from (see that const's own
+    // comment: the two are always the same row, in both split modes).
+    tipByParticipantId.set(callAnchorParticipant.id, finalTipAmount);
   }
 
   const receiptNumber = generatePlaceholderReceiptNumber();
@@ -618,10 +779,12 @@ Deno.serve(async (req) => {
       // the tip, since both ride the exact same cash handoff here (unlike
       // confirm-card-payment, there is no tipGivenInCash split to carve
       // out: this whole function only ever runs because everything is
-      // being paid in cash). settleAmountDue/settleTipAmount (2026-12-20) —
-      // the whole group's combined total under 'full' mode (unchanged), or
-      // just callAnchorParticipant's own slice under 'even' mode.
-      total_amount: settleAmountDue + settleTipAmount,
+      // being paid in cash). settleAmountDue/finalTipAmount (2026-12-20,
+      // 2026-12-27) — the whole group's combined total under 'full' mode
+      // (unchanged), or just callAnchorParticipant's own slice under
+      // 'even' mode; finalTipAmount is the real counted tip, not
+      // necessarily settleTipAmount, on a tip-only mismatch (see above).
+      total_amount: settleAmountDue + finalTipAmount,
       service_fee: 0,
       status: "completed",
       payment_method: "cash",
@@ -740,13 +903,26 @@ Deno.serve(async (req) => {
   // open, since nothing settled their own share here), since there is
   // genuinely nothing left to collect on any of callAnchorParticipant's own
   // duplicate calls either.
+  //
+  // Real bug, live report (2026-12-28, account #106674): this used to
+  // filter `.neq("status", "resolved")`, matching 'open' AND 'cancelled' —
+  // so a diner's own genuinely CANCELLED attempt (a real action, each one
+  // possibly declaring a different tip%) got silently overwritten back to
+  // 'resolved' the next time ANY real payment for this anchor went
+  // through, as if it had been independently paid. ServiceScreen.tsx's
+  // cash-declarations history then showed it as a real settled duplicate
+  // instead of the cancelled attempt it actually was. The comment above
+  // already only ever meant 'open' — restricted to match: a cancelled call
+  // needs no cleanup here, it's already terminal and already correctly
+  // excluded from every total (groupCashCallsByAccount's own
+  // status !== 'cancelled' guard).
   const { error: siblingResolveError } = await admin
     .from("waiter_calls")
     .update({ status: "resolved", resolved_at: nowIso, resolved_by: callerStaffRow.id })
     .eq("call_type", "cash_payment")
     .eq("cash_payment_participant_id", callAnchorParticipant.id)
     .neq("id", waiterCallId)
-    .neq("status", "resolved");
+    .eq("status", "open");
   if (siblingResolveError) {
     console.error("confirm-cash-payment: failed to resolve sibling duplicate calls", siblingResolveError);
   }
@@ -838,9 +1014,10 @@ Deno.serve(async (req) => {
     }
   }
 
-  // settleAmountDue/settleTipAmount (2026-12-20) — the real amount this
-  // call actually settled (the whole group under 'full' mode, unchanged;
-  // just callAnchorParticipant's own slice under 'even' mode), not
-  // necessarily the whole group's combinedSubtotal/totalTipAmount.
-  return jsonResponse({ receipt_number: receiptNumber, amount: settleAmountDue + settleTipAmount, general_amount: settleAmountDue, tip_amount: settleTipAmount }, 200);
+  // settleAmountDue/finalTipAmount (2026-12-20, 2026-12-27) — the real
+  // amount this call actually settled (the whole group under 'full' mode,
+  // unchanged; just callAnchorParticipant's own slice under 'even' mode),
+  // not necessarily the whole group's combinedSubtotal/totalTipAmount;
+  // finalTipAmount reflects what was really counted on a tip mismatch.
+  return jsonResponse({ receipt_number: receiptNumber, amount: settleAmountDue + finalTipAmount, general_amount: settleAmountDue, tip_amount: finalTipAmount }, 200);
 });

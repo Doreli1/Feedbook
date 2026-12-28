@@ -681,6 +681,12 @@ const translations = {
     cashVerificationCheckingNote: 'בודק אימות קיים...',
     cashVerificationReusedNote: 'זוהה אימות זהות קיים לחשבון זה — לא נדרש קוד נוסף',
     cashVerificationVerifiedStaffLabel: 'עובד מאמת',
+    // Diner-identity transparency (2026-12-28, explicit user request — "איך
+    // צוות המסעדה יכול לוודא שהתשלום כולל גם את החלק של אורי? זה לא מספיק
+    // ברור"): lists who this specific call settles, so a waiter can verify
+    // the right people are covered before confirming — not just a bare
+    // count. {count} is replaced with the real number of diners covered.
+    cashVerificationDinersLabel: 'סועדים המכוסים בתשלום זה ({count}):',
     cashVerificationBillAmountLabel: 'סכום חשבון',
     cashVerificationTipAmountLabel: 'סכום טיפ',
     // Table-wide cash-tip sweep (2026-12-20) — the single consolidated
@@ -690,6 +696,12 @@ const translations = {
     cashVerificationCoinsLabel: 'מטבעות',
     cashVerificationBillsLabel: 'שטרות',
     cashVerificationMismatchError: 'סכום המטבעות והשטרות חייב להיות שווה לסכום הכולל',
+    // Tip (or sweep) mismatch only — unlike cashVerificationMismatchError
+    // above (the bill case, still a hard block), this one does NOT block
+    // confirmation (2026-12-27): the payment proceeds with the amount
+    // actually entered, and the gap is recorded for a manager to review in
+    // "בקרת מסעדה".
+    cashVerificationTipMismatchNotice: 'הסכום שונה מהצפוי — התשלום יושלם לפי הסכום שהוזן, והפער יועבר לבדיקת מנהל',
     cashVerificationConfirmAction: 'אשר תשלום',
     cashVerificationConfirming: 'מאשר...',
     cashVerificationCancelAction: 'ביטול',
@@ -699,6 +711,43 @@ const translations = {
     cashVerificationNotPendingCallError: 'קריאה זו אינה בקשת תשלום במזומן פתוחה',
     cashVerificationDeclarationExpiredError: 'תוקף האימות פג, יש לאמת שוב ולמלא את הפירוט מחדש',
     cashVerificationGenericError: 'אירעה שגיאה, נסו שוב',
+
+    // Cash-discrepancy reports section, embedded inside the "בקרת מסעדה"
+    // (overview) module (2026-12-27, explicit user request, manager/owner-
+    // only — not its own dashboard tab). Report subject/details text itself
+    // is generated server-side (Edge Function, not this file) and stored as
+    // plain Hebrew — same "staff/system free text isn't bilingual"
+    // convention as waiter_calls.reason elsewhere in this app; only the
+    // section's own chrome is translated here.
+    cashDiscrepancySectionTitle: 'דיווחי אי-התאמה במזומן',
+    controlScreenNoAccess: 'אין לך הרשאה לצפות במסך זה',
+    controlScreenSubtabOpen: 'פתוחים',
+    controlScreenSubtabClosed: 'סגורים',
+    controlScreenEmptyOpen: 'אין דיווחי אי-התאמה פתוחים',
+    controlScreenEmptyClosed: 'אין דיווחים סגורים',
+    controlScreenColGeneralAccount: "מס' חשבון כללי",
+    controlScreenColPersonalAccount: 'חשבון אישי',
+    controlScreenColDinerName: 'שם הסועד',
+    controlScreenColSubject: 'נושא',
+    controlScreenColDetails: 'פירוט',
+    controlScreenColDeclared: 'חיוב',
+    controlScreenColActual: 'מזומן בפועל',
+    controlScreenColStaff: 'עובד מצהיר',
+    controlScreenColStatus: 'סטטוס',
+    controlScreenColAction: 'פעולה',
+    controlScreenStatusOpen: 'פתוח',
+    controlScreenStatusClosed: 'סגור',
+    controlScreenMultiDinerPlaceholder: '(ריכוז כולל מהשולחן)',
+    controlScreenCloseAction: 'סגירה',
+    controlScreenCloseDialogTitle: 'סגירת דיווח אי-התאמה',
+    controlScreenCloseDialogLabel: 'ממצאי בדיקה',
+    controlScreenCloseDialogPlaceholder: 'תארו מה נמצא ואיך טופל...',
+    controlScreenCloseDialogRequired: 'יש לתעד ממצאי בדיקה לפני סגירה',
+    controlScreenCloseDialogCancel: 'ביטול',
+    controlScreenCloseDialogSubmit: 'סגירת הדיווח',
+    controlScreenCloseDialogSubmitting: 'סוגר...',
+    controlScreenCloseDialogError: 'סגירת הדיווח נכשלה, נסו שוב',
+
     // Table columns (2026-12-15, real feature — splits the tip from the
     // general bill, including for cash, since cash tips go into a separate
     // tip box — see get-waiter-call-amounts/index.ts's own comment).
@@ -744,6 +793,11 @@ const translations = {
     serviceAccountStatusVerified: 'מאומת',
     serviceAccountStatusPartial: 'מאומת חלקית',
     serviceAccountStatusUnverified: 'לא מאומת',
+    // 2026-12-27, real bug, live report — a cancelled-only account used to
+    // fall through to serviceAccountStatusUnverified above, reading as a
+    // pending problem when it was actually voided; see
+    // accountVerificationStatus's own comment in ServiceScreen.tsx.
+    serviceAccountStatusCancelled: 'בוטל',
     // Disabled-button note for an open cash_tip_sweep record (2026-12-24,
     // explicit user request) — a sweep is only ever created once its whole
     // session has already closed, so this is a defensive guard (always true
@@ -1562,12 +1616,14 @@ const translations = {
     cashVerificationCheckingNote: 'Checking for an existing verification...',
     cashVerificationReusedNote: 'An existing identity verification was found for this account — no extra code needed',
     cashVerificationVerifiedStaffLabel: 'Verified employee',
+    cashVerificationDinersLabel: 'Diners covered by this payment ({count}):',
     cashVerificationBillAmountLabel: 'Bill amount',
     cashVerificationTipAmountLabel: 'Tip amount',
     cashVerificationSweepAmountLabel: 'Cash to collect',
     cashVerificationCoinsLabel: 'Coins',
     cashVerificationBillsLabel: 'Notes',
     cashVerificationMismatchError: 'Coins + notes must add up to the total amount',
+    cashVerificationTipMismatchNotice: "Amount differs from what's expected — the payment will proceed with what you entered, and the difference will be flagged for a manager to review",
     cashVerificationConfirmAction: 'Confirm payment',
     cashVerificationConfirming: 'Confirming...',
     cashVerificationCancelAction: 'Cancel',
@@ -1577,6 +1633,35 @@ const translations = {
     cashVerificationNotPendingCallError: 'This call is not an open cash-payment request',
     cashVerificationDeclarationExpiredError: 'The verification has expired — please verify again and re-enter the breakdown',
     cashVerificationGenericError: 'Something went wrong — try again',
+
+    cashDiscrepancySectionTitle: 'Cash discrepancy reports',
+    controlScreenNoAccess: "You don't have permission to view this screen",
+    controlScreenSubtabOpen: 'Open',
+    controlScreenSubtabClosed: 'Closed',
+    controlScreenEmptyOpen: 'No open discrepancy reports',
+    controlScreenEmptyClosed: 'No closed reports',
+    controlScreenColGeneralAccount: 'General account #',
+    controlScreenColPersonalAccount: 'Personal account',
+    controlScreenColDinerName: 'Diner name',
+    controlScreenColSubject: 'Subject',
+    controlScreenColDetails: 'Details',
+    controlScreenColDeclared: 'Charge',
+    controlScreenColActual: 'Actual cash',
+    controlScreenColStaff: 'Declaring staff',
+    controlScreenColStatus: 'Status',
+    controlScreenColAction: 'Action',
+    controlScreenStatusOpen: 'Open',
+    controlScreenStatusClosed: 'Closed',
+    controlScreenMultiDinerPlaceholder: '(consolidated table total)',
+    controlScreenCloseAction: 'Close',
+    controlScreenCloseDialogTitle: 'Close discrepancy report',
+    controlScreenCloseDialogLabel: 'Investigation findings',
+    controlScreenCloseDialogPlaceholder: 'Describe what was found and how it was handled...',
+    controlScreenCloseDialogRequired: 'Investigation findings are required before closing',
+    controlScreenCloseDialogCancel: 'Cancel',
+    controlScreenCloseDialogSubmit: 'Close report',
+    controlScreenCloseDialogSubmitting: 'Closing...',
+    controlScreenCloseDialogError: 'Failed to close the report — try again',
     serviceColumnTable: 'Table',
     serviceColumnTopic: 'Topic',
     serviceColumnAccountNumber: 'Account #',
@@ -1595,6 +1680,7 @@ const translations = {
     serviceAccountStatusVerified: 'Verified',
     serviceAccountStatusPartial: 'Partially verified',
     serviceAccountStatusUnverified: 'Not verified',
+    serviceAccountStatusCancelled: 'Cancelled',
     serviceCashTipSweepAwaitingSessionClose: 'Waiting for every account at the table to close before the accumulated tip can be collected',
     serviceAmountNotApplicable: '—',
     serviceHistoryHeading: 'History',

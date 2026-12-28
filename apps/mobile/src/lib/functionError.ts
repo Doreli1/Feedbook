@@ -16,11 +16,16 @@ import { FunctionsHttpError } from '@supabase/supabase-js';
 // RESTAURANT_NOT_ACTIVE/BAR_NOT_ACTIVE carrying the hours to show) — a
 // Response body can only be read once, so resolveTableToken.ts needs code
 // and details from the same call rather than reading .json() twice.
-export async function extractFunctionError(error: unknown): Promise<{ code?: string; details?: Record<string, unknown> }> {
+export async function extractFunctionError(error: unknown): Promise<{ code?: string; details?: Record<string, unknown>; waiterCallId?: string }> {
   if (!(error instanceof FunctionsHttpError)) return {};
   try {
-    const body = (await error.context.json()) as { error?: { code?: string; details?: Record<string, unknown> } };
-    return { code: body?.error?.code, details: body?.error?.details };
+    const body = (await error.context.json()) as { error?: { code?: string; details?: Record<string, unknown> }; waiter_call_id?: string };
+    // waiter_call_id (2026-12-27) — call-waiter's own CASH_PAYMENT_ALREADY_
+    // PENDING response includes it at the top level, alongside `error`, not
+    // nested inside it, so the diner's already-open request can still be
+    // identified (and its live pending screen shown) even on this "soft
+    // failure" path — see that function's own comment.
+    return { code: body?.error?.code, details: body?.error?.details, waiterCallId: body?.waiter_call_id };
   } catch {
     return {};
   }

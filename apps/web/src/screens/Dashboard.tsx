@@ -8,6 +8,7 @@ import { MenuManager } from '../components/MenuManager';
 import { ProfitabilityCard } from '../components/ProfitabilityCard';
 import { AccountsScreen } from './AccountsScreen';
 import { BarOrdersScreen } from './BarOrdersScreen';
+import { ControlScreen } from './ControlScreen';
 import { IngredientsScreen } from './IngredientsScreen';
 import { KitchenScreen } from './KitchenScreen';
 import { PurchaseOrdersScreen } from './PurchaseOrdersScreen';
@@ -124,6 +125,31 @@ function ApprovedDashboard({
 }) {
   const { t } = useI18n();
   const [tab, setTab] = useState<DashboardTab>('overview');
+  // Gates the cash-discrepancy-reports section embedded in the Overview
+  // tab below (2026-12-27, explicit user request: owners/managers only) —
+  // same narrow role lookup AccountsScreen.tsx's own myRole already uses.
+  // This is the first piece of UI in the app hidden by role at all (every
+  // other module is a client-side convenience check on top of its own real
+  // server-side RLS, per CLAUDE.md's rule — see ControlScreen.tsx's own
+  // comment for the full reasoning on why this one got the extra, narrow
+  // exception).
+  const [isManager, setIsManager] = useState(false);
+  useEffect(() => {
+    let cancelled = false;
+    void supabase
+      .from('staff')
+      .select('role')
+      .eq('user_id', session.user.id)
+      .eq('restaurant_id', restaurant.id)
+      .eq('is_active', true)
+      .maybeSingle()
+      .then(({ data }) => {
+        if (!cancelled) setIsManager(data?.role === 'manager');
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [session.user.id, restaurant.id]);
   // Scroll back to the top of the page on every tab switch (2026-11-05,
   // explicit user request, app-wide — not just one module). Every tab below
   // is a plain conditional render inside the same <main>, not a real page
@@ -421,6 +447,8 @@ function ApprovedDashboard({
               </div>
             )}
           </div>
+
+          {isManager && <ControlScreen session={session} restaurantId={restaurant.id} />}
         </div>
       )}
 

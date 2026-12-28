@@ -5,7 +5,7 @@ import { useI18n, physicalReadingStart } from '../lib/i18n';
 import type { TranslationKey } from '../lib/translations';
 import { supabase } from '../lib/supabase';
 import { useTableSessionStore } from '../lib/tableSessionStore';
-import { extractFunctionErrorCode } from '../lib/functionError';
+import { extractFunctionError } from '../lib/functionError';
 import { ConfirmModal } from './ConfirmModal';
 import { ErrorModal } from './ErrorModal';
 import { colors } from '../theme';
@@ -46,6 +46,13 @@ export function useCallWaiter() {
   const [calling, setCalling] = useState(false);
   const [called, setCalled] = useState(false);
   const [error, setError] = useState(false);
+  // The real waiter_calls.id this call created (or, on the
+  // CASH_PAYMENT_ALREADY_PENDING soft-success path, the already-open one —
+  // 2026-12-27, needed so bill-summary.tsx's own cash-pending screen can
+  // subscribe to and cancel this exact request instead of only reacting to
+  // `called`/`error` booleans). null for every plain/general call — nothing
+  // reads it there.
+  const [waiterCallId, setWaiterCallId] = useState<string | null>(null);
 
   // `reason`/`callType` (2026-11-08, per explicit request): threaded
   // straight through to call-waiter's own `reason` (free text, shown as-is
@@ -65,15 +72,18 @@ export function useCallWaiter() {
   async function handlePress(options?: { reason?: string; callType?: 'cash_payment'; tipPercent?: number; tipAmount?: number }) {
     if (!sessionId || calling) return;
     setCalling(true);
-    const { data, error: invokeError } = await supabase.functions.invoke<{ error?: { code: string } }>('call-waiter', {
-      body: {
-        session_id: sessionId,
-        reason: options?.reason ?? null,
-        call_type: options?.callType ?? 'general',
-        tip_percent: options?.tipPercent ?? null,
-        tip_amount: options?.tipAmount ?? null,
+    const { data, error: invokeError } = await supabase.functions.invoke<{ error?: { code: string }; waiter_call?: { id: string } }>(
+      'call-waiter',
+      {
+        body: {
+          session_id: sessionId,
+          reason: options?.reason ?? null,
+          call_type: options?.callType ?? 'general',
+          tip_percent: options?.tipPercent ?? null,
+          tip_amount: options?.tipAmount ?? null,
+        },
       },
-    });
+    );
     setCalling(false);
     if (invokeError || data?.error) {
       // Real gap found live (2026-12-19, screenshot report) — the same
@@ -84,14 +94,16 @@ export function useCallWaiter() {
       // (AccountScreen.tsx's own handleCloseAccount): a diner who re-taps
       // "בצעו תשלום" already has a real request on file either way, so
       // there's nothing to show as a failure.
-      const code = await extractFunctionErrorCode(invokeError);
+      const { code, waiterCallId: existingId } = await extractFunctionError(invokeError);
       if (code === 'CASH_PAYMENT_ALREADY_PENDING') {
+        setWaiterCallId(existingId ?? null);
         setCalled(true);
         return;
       }
       setError(true);
       return;
     }
+    setWaiterCallId(data?.waiter_call?.id ?? null);
     setCalled(true);
   }
 
@@ -99,6 +111,7 @@ export function useCallWaiter() {
     calling,
     called,
     error,
+    waiterCallId,
     handlePress,
     dismissCalled: () => setCalled(false),
     dismissError: () => setError(false),

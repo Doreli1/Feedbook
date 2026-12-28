@@ -95,6 +95,17 @@ interface TableSessionState {
   // "תודה!" modal AND the global one at once, for their own payment.
   suppressGlobalPaidNotice: boolean;
   setSuppressGlobalPaidNotice: (value: boolean) => void;
+  // Persisted (2026-12-28, explicit user request): "in any case of
+  // disconnect+reconnect to an EXISTING session, remember the last
+  // screen" — OrderingScreen.tsx's three tabs are internal React state on
+  // one mounted screen, not separate routes (project_seamless_tabs_need_
+  // internal_state), so there's no route history to fall back on; this is
+  // the only record of which tab a reconnecting diner was last on.
+  // Deliberately out of scope for a brand-new session (reset to 'menu' in
+  // both setTableSession and clearTableSession below) — a fresh join has
+  // no "last screen" of its own to restore.
+  lastActiveTab: 'menu' | 'orders' | 'account';
+  setLastActiveTab: (tab: 'menu' | 'orders' | 'account') => void;
 }
 
 export const useTableSessionStore = create<TableSessionState>()(
@@ -115,11 +126,14 @@ export const useTableSessionStore = create<TableSessionState>()(
       hasHydrated: false,
       suppressGlobalPaidNotice: false,
       setSuppressGlobalPaidNotice: (value) => set({ suppressGlobalPaidNotice: value }),
+      lastActiveTab: 'menu',
+      setLastActiveTab: (tab) => set({ lastActiveTab: tab }),
       // Resets suppressGlobalPaidNotice on both a fresh join AND a clear
       // (2026-11-17) — a flag left `true` from a diner's own just-finished
       // payment must not silently suppress a real "someone paid for you"
-      // notice the NEXT time they join a table.
-      setTableSession: (data) => set({ ...data, suppressGlobalPaidNotice: false }),
+      // notice the NEXT time they join a table. lastActiveTab resets the
+      // same way (2026-12-28) — a brand-new session starts at 'menu'.
+      setTableSession: (data) => set({ ...data, suppressGlobalPaidNotice: false, lastActiveTab: 'menu' }),
       clearTableSession: () =>
         set({
           sessionId: null,
@@ -135,6 +149,7 @@ export const useTableSessionStore = create<TableSessionState>()(
           reviewVerificationCode: null,
           qrToken: null,
           suppressGlobalPaidNotice: false,
+          lastActiveTab: 'menu',
         }),
       setHasHydrated: (hasHydrated) => set({ hasHydrated }),
     }),
@@ -142,8 +157,8 @@ export const useTableSessionStore = create<TableSessionState>()(
       name: 'feedbook-table-session',
       storage: createJSONStorage(() => AsyncStorage),
       partialize: (state) => {
-        const { sessionId, participantId, restaurantId, restaurantName, tableId, tableNumber, tableType, sessionAccountNumber, subAccountNumber, barTicketNumber, reviewVerificationCode, qrToken } = state;
-        return { sessionId, participantId, restaurantId, restaurantName, tableId, tableNumber, tableType, sessionAccountNumber, subAccountNumber, barTicketNumber, reviewVerificationCode, qrToken };
+        const { sessionId, participantId, restaurantId, restaurantName, tableId, tableNumber, tableType, sessionAccountNumber, subAccountNumber, barTicketNumber, reviewVerificationCode, qrToken, lastActiveTab } = state;
+        return { sessionId, participantId, restaurantId, restaurantName, tableId, tableNumber, tableType, sessionAccountNumber, subAccountNumber, barTicketNumber, reviewVerificationCode, qrToken, lastActiveTab };
       },
       onRehydrateStorage: () => (state) => {
         state?.setHasHydrated(true);

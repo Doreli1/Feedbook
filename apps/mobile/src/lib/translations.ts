@@ -780,6 +780,15 @@ const translations = {
     // bill-summary.tsx's own comment on why this fires on selection, not on
     // the final "בצעו תשלום" tap.
     billSummaryCashReasonSubject: 'בקשה לתשלום במזומן',
+    // Appended to the reason above (2026-12-28, real bug, live report —
+    // account #106674, "Dor paying in full for Uri"): a 'full'-split cash
+    // request used to say nothing about who else it covers, so the
+    // service table showed a plain single-diner request with no hint it
+    // actually clears the whole linked group. {names} is a comma-joined
+    // list of the OTHER diners' own display names (the filer's own name
+    // isn't repeated — they're already identified by the personal-account
+    // segment right before this one).
+    billSummaryCashReasonCoversGroup: 'מכסה גם את {names}',
     billSummarySmsReceiptLabel: 'קבלת חשבונית תישלח בהודעת SMS',
     billSummaryPayButton: 'בצעו תשלום',
     // Small green sticker next to the price pill on the pay button itself
@@ -799,6 +808,45 @@ const translations = {
     // notices, etc.), so this is its own key rather than changing that
     // shared wording everywhere.
     billSummaryPaymentDoneConfirmButton: 'אישור',
+    // Pre-confirm explain dialog for the cash path (2026-12-27, explicit
+    // user request) — opened the moment "בצעו תשלום" is tapped with cash
+    // selected, BEFORE the waiter call actually fires (see
+    // handlePayButtonPress's own comment). "חזרה"/"המשך" reuse the shared
+    // back/continueLabel keys, matching the user's own wording.
+    billSummaryCashConfirmTitle: 'תשלום במזומן',
+    billSummaryCashConfirmMessage: 'לאחר האישור, מלצר יגיע אליכם לאימות וקבלת התשלום במזומן. בזמן ההמתנה לא ניתן להמשיך להשתמש באפליקציה. אפשר לחזור ולבחור אמצעי תשלום אחר, או להמשיך.',
+    // Explanatory text inside the dedicated cash-pending Modal (2026-12-27,
+    // redesigned the same day per a live bug report — see bill-summary.tsx's
+    // own comment on the old nested-opacity banner this replaced).
+    billSummaryCashPendingMessage: 'התשלום בבדיקה מול הצוות. ברגע שהמלצר יאשר את קבלת הסכום, החשבון ייסגר ותועברו למסך הפרופיל שלכם.',
+    // Shown in the payment-done modal for both the card and the cash paths,
+    // only when a receipt number was actually captured (2026-12-27).
+    billSummaryReceiptNumberLabel: 'מספר חשבונית:',
+    // New cash-pending Modal (2026-12-27, replacing the old dimmed banner) —
+    // title + the 3 grounded timeline stages (see that modal's own comment
+    // for exactly what backend state each one reflects) + the "ביטול" action
+    // and its own reason picker (reusing CancelReasonModal) + the outcome
+    // notices for a staff-side cancel and the two cancel-attempt races.
+    billSummaryCashPendingTitle: 'ממתינים לאישור הצוות',
+    billSummaryCashStageSent: 'הבקשה נשלחה',
+    billSummaryCashStageVerifying: 'הצוות בודק',
+    billSummaryCashStageConfirmed: 'אושר',
+    billSummaryCashCancelButton: 'ביטול הבקשה',
+    billSummaryCashCancelReasonTitle: 'מהי הסיבה לביטול הבקשה?',
+    billSummaryCashCancelReasonOption1: 'התכוונתי לשלם בכרטיס אשראי',
+    billSummaryCashCancelReasonOption2: 'טעיתי בבחירת אופן התשלום',
+    // {waitingVerb} (2026-12-28, explicit user request) — gendered from the
+    // cancelling diner's own real gender (same `.replace('{...}', ...)`
+    // convention bill-summary.tsx already uses for {chooseVerb}/{addingVerb}
+    // etc.), not left as an ungendered "ה/" slash-form. See
+    // CancelReasonModal.tsx's own placeholders prop.
+    billSummaryCashCancelReasonOption3: '{waitingVerb} יותר מדי זמן לצוות',
+    billSummaryCashCancelledByStaffTitle: 'הבקשה בוטלה',
+    billSummaryCashCancelledByStaffMessage: 'הצוות ביטל את בקשת התשלום במזומן. אפשר לבחור שוב אמצעי תשלום ולנסות מחדש.',
+    billSummaryCashCancelAlreadyResolvedTitle: 'התשלום כבר אושר',
+    billSummaryCashCancelAlreadyResolvedMessage: 'מלצר כבר אישר את קבלת התשלום, ולכן לא ניתן לבטל את הבקשה. המסך יתעדכן בעוד רגע.',
+    billSummaryCashCancelFailedTitle: 'לא הצלחנו לבטל את הבקשה',
+    billSummaryCashCancelFailedMessage: 'משהו השתבש בביטול הבקשה. נסו שוב בעוד רגע.',
     billSummaryCloseFailedTitle: 'לא הצלחנו לסגור את החשבון',
     billSummaryCloseFailedMessage: 'משהו השתבש בסגירת החשבון. נסו שוב בעוד רגע.',
     // "End visit without an order" flow (2026-10-19, user request):
@@ -1361,11 +1409,31 @@ const translations = {
     billSummaryCashOption: 'Cash',
     billSummaryCashNote: 'With this option, a waiter will come to you',
     billSummaryCashReasonSubject: 'Request to pay by cash',
+    billSummaryCashReasonCoversGroup: 'Also covers {names}',
     billSummarySmsReceiptLabel: 'Receive the receipt by SMS',
     billSummaryPayButton: 'Make payment',
     billSummaryNoTipChargeBadge: 'No tip',
     billSummaryPaymentDoneMessage: 'Your payment went through and the account is closed. We hope to see you again soon.',
     billSummaryPaymentDoneConfirmButton: 'Confirm',
+    billSummaryCashConfirmTitle: 'Cash payment',
+    billSummaryCashConfirmMessage: 'Once you confirm, a waiter will come to verify and collect the cash payment. While you wait, you won’t be able to keep using the app. You can go back and choose a different payment method, or continue.',
+    billSummaryCashPendingMessage: 'Your payment is being checked with our staff. As soon as the waiter confirms the amount received, the account will close and you’ll be taken to your profile.',
+    billSummaryReceiptNumberLabel: 'Receipt number:',
+    billSummaryCashPendingTitle: 'Waiting for staff confirmation',
+    billSummaryCashStageSent: 'Request sent',
+    billSummaryCashStageVerifying: 'Staff is checking',
+    billSummaryCashStageConfirmed: 'Confirmed',
+    billSummaryCashCancelButton: 'Cancel request',
+    billSummaryCashCancelReasonTitle: 'What is the reason for cancelling the request?',
+    billSummaryCashCancelReasonOption1: 'I meant to pay by card',
+    billSummaryCashCancelReasonOption2: 'I picked the wrong payment method',
+    billSummaryCashCancelReasonOption3: 'Waiting too long for staff',
+    billSummaryCashCancelledByStaffTitle: 'Request cancelled',
+    billSummaryCashCancelledByStaffMessage: 'Staff cancelled the cash-payment request. You can choose a payment method again and try once more.',
+    billSummaryCashCancelAlreadyResolvedTitle: 'Payment already confirmed',
+    billSummaryCashCancelAlreadyResolvedMessage: 'A waiter already confirmed receiving the payment, so the request can no longer be cancelled. This screen will update in a moment.',
+    billSummaryCashCancelFailedTitle: "We couldn't cancel the request",
+    billSummaryCashCancelFailedMessage: 'Something went wrong cancelling the request. Please try again in a moment.',
     billSummaryCloseFailedTitle: "We couldn't close the account",
     billSummaryCloseFailedMessage: 'Something went wrong closing the account. Please try again in a moment.',
     endVisitConfirmTitle: 'End visit',
